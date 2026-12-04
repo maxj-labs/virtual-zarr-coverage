@@ -331,3 +331,31 @@ def test_kinds_checked_survives_a_roundtrip(tmp_path: Path) -> None:
         survey_tool_version="1.2.3",
     )
     assert load_summary(p).cubability_results["C1"].kinds_checked == checked
+
+
+def test_read_checks_survive_a_roundtrip(tmp_path: Path) -> None:
+    from vzc.render._aggregate import ReadCheckSummary
+
+    checks = {
+        "C1": ReadCheckSummary(
+            granules_checked=2,
+            granules_equal=1,
+            different_variables=["temp"],
+            errors=[],
+        )
+    }
+    p = tmp_path / "summary.json"
+    dump_summary(
+        p,
+        verdicts=[_make_verdict("C1")],
+        parse_taxonomy={},
+        dataset_taxonomy={},
+        datatree_taxonomy={},
+        cubability_results={},
+        other_parse_errors=[],
+        other_dataset_errors=[],
+        other_datatree_errors=[],
+        survey_tool_version="1.2.3",
+        read_checks=checks,
+    )
+    assert load_summary(p).read_checks == checks

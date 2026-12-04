@@ -113,6 +113,13 @@ _CRITERIA: tuple[_Criterion, ...] = (
         frozenset({DifferenceKind.VARIABLES_DIFFER}),
     ),
     _Criterion(
+        "time_dim",
+        "T",
+        "time dimension",
+        frozenset({"no", "partial"}),
+        frozenset({DifferenceKind.NEEDS_NEW_DIMENSION}),
+    ),
+    _Criterion(
         "cf_stable",
         "S1",
         "CF attributes",

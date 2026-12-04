@@ -186,22 +186,25 @@ No fingerprint is captured from the datatree (see Phase 5).
 
 Run at report time, not at attempt time. Gated on Phase 4a only — collections whose sampled granules all produced an `xr.Dataset`. Tree-only collections (4a failed, 4b succeeded) get `NOT_ATTEMPTED`; extending Cubability to `xr.DataTree` nodes is a future work item.
 
-Collections below `processing_level.CUBE_MIN_RANK` (L3 by default) are short-circuited to `EXCLUDED_BY_POLICY` before the check runs and are removed from the cubability denominator in the rolled-up tables. L2 swath/orbital products are not expected to combine into a single cube, so counting them as cubability failures would be misleading.
+Collections below `processing_level.CUBE_MIN_RANK` (L3 by default) get the verdict `EXCLUDED_BY_POLICY` and are removed from the cubability denominator in the rolled-up tables. Most L2 swath/orbital products do not combine into a single cube, so counting them as cubability failures would be misleading. Their granules are still compared, and the differences, remedy tier and `kinds_checked` are recorded on the result next to the policy verdict: a swath product delivered on a fixed grid per pass does stack (SWOT L2 LR SSH has been built that way, on `cycle` and `pass` dimensions), and the comparison is what shows it.
 
 For each eligible collection, `check_cubability(fingerprints)` runs every check below and keeps every difference it finds, so the result lists all the ways the granules disagree and not only the first:
 
 1. Variable name sets match across granules. Checks 2 and 3 then run on the variables every granule carries.
-2. Per-variable dtype / dims / codecs match.
+2. Per-variable dtype / dims / codecs match. Codecs are compared by name, then by a digest of the whole codec chain with its parameters (`CODEC_PARAMETERS_DIFFER`), so a deflate level or shuffle element size that changes mid-record is seen.
 3. Per-variable and per-coordinate attributes a CF decoder reads match: `units` and `calendar`, `scale_factor`, `add_offset`, `_FillValue`, `missing_value`, and the stored array's fill value. An absent `scale_factor` equals 1, an absent `add_offset` equals 0, an absent or `gregorian` calendar equals `standard`, and a granule that states no `units` is left out of the units comparison.
-4. A concat dimension can be unambiguously identified (preferring a size-varying dim; falling back to a dim with differing coord value hashes). A coordinate that some granules lack is compared only among the granules that have it, and a dimension that some granules lack is ignored.
-
-Checks 5, 6, 8 and 9 need the concat dimension and are skipped when check 4 finds none.
+4. A concat dimension is looked for (preferring a size-varying dim; falling back to a dim with differing coord value hashes). A coordinate that some granules lack is compared only among the granules that have it, and a dimension that some granules lack is ignored. Three outcomes:
+    - one candidate: that is the concat dimension;
+    - none: no dimension varies, so the granules share one layout and join along a *new* dimension (`NEEDS_NEW_DIMENSION`). Checks 5, 6, 8 and 9 then have nothing to find and count as run;
+    - several: ambiguous. Checks 5, 6, 8 and 9 are skipped and the verdict is `INCONCLUSIVE` unless something else already blocks.
 
 5. All non-concat dim sizes match.
 6. All non-concat coord value hashes match.
 7. Per-variable chunk shapes match on every axis, the concat axis included.
 8. No granule other than the latest sampled one has a length along the concat axis that is not a multiple of its chunk length. Where the sample's order along the axis is unknown, a single such granule is excused instead.
-9. Concat-dim coord ranges are monotonic and non-overlapping across granules.
+9. Concat-dim coord ranges are monotonic and non-overlapping across granules. Granules with the very same coordinate values are reported separately as `COINCIDENT_GRANULES`: CMR can hold both a forward-stream file and its reprocessed replacement for one slot, and the remedy there is to choose one, not to give up.
+
+When granule IDs are passed in (`labels`, which `render` does), each difference's detail ends with the granules on each side of it, for example `[G1, G2 | G3]`. A sample can straddle two eras of a record; seeing that a difference splits the sample cleanly in two suggests two stores, not an unjoinable record.
 
 Verdicts: `FEASIBLE`, `INCOMPATIBLE`, `INCONCLUSIVE` (e.g. ambiguous concat dim, all granules identical), `NOT_ATTEMPTED` (Phase 4 didn't fully pass), `EXCLUDED_BY_POLICY` (processing level below `CUBE_MIN_RANK`).
 
@@ -216,9 +219,11 @@ Each kind sits in a **remedy tier** (`RemedyTier`), and a collection's tier is t
 | Tier | Meaning | Kinds |
 |---|---|---|
 | `NO_DIFFERENCE` | The sampled granules agree on everything compared. | — |
-| `BUILD_OPTION` | Released tools give a correct store if it is built a particular way. | `TIME_ENCODING_DIFFERS` (load the variable so each granule is decoded with its own units), `VARIABLES_DIFFER` (build over the shared variables, or accept fill values where a variable is absent) |
-| `PROTOTYPE` | Joined so far only with codecs and store features that are not in released Zarr, VirtualiZarr or Icechunk. | `CODECS_DIFFER`, `DTYPE_DIFFERS`, `CHUNK_SHAPE_DIFFERS`, `INTERIOR_PARTIAL_CHUNK`, `PACKING_DIFFERS`, `FILL_VALUE_DIFFERS` |
+| `BUILD_OPTION` | Released tools give a correct store if it is built a particular way. | `TIME_ENCODING_DIFFERS` (load the variable so each granule is decoded with its own units), `VARIABLES_DIFFER` (build over the shared variables, or accept fill values where a variable is absent), `NEEDS_NEW_DIMENSION` (place each granule on a new dimension), `COINCIDENT_GRANULES` (choose one file per slot), `FILL_VALUE_DIFFERS` (write Zarr v3; see below) |
+| `PROTOTYPE` | Joined so far only with codecs and store features that are not in released Zarr, VirtualiZarr or Icechunk. | `CODECS_DIFFER`, `CODEC_PARAMETERS_DIFFER`, `DTYPE_DIFFERS`, `CHUNK_SHAPE_DIFFERS`, `INTERIOR_PARTIAL_CHUNK`, `PACKING_DIFFERS`, `UNWRITTEN_CHUNK_FILL_DIFFERS` |
 | `NO_KNOWN_ROUTE` | No way to present the granules as one array without rewriting or reinterpreting the data is known to this survey. | `DIMS_DIFFER`, `DIM_SIZE_DIFFERS`, `COORD_VALUES_DIFFER`, `CONCAT_COORD_OVERLAPS`, `UNITS_DIFFER` |
+
+A stored fill value is read in two situations. A chunk that was never written reads as it, in any format; the fingerprint records whether a variable's manifest has chunks without a reference, and a fill difference in a sample with such a granule is `UNWRITTEN_CHUNK_FILL_DIFFERS`. Otherwise it is `FILL_VALUE_DIFFERS`: harmless in a Zarr v3 store, where xarray masks on the CF `_FillValue` attribute only, but in Zarr v2 or Kerchunk output xarray also uses the stored fill value as the missing-value mask when the variable has no CF `_FillValue`.
 
 The tier of a kind is a judgment recorded in one table (`_KIND_INFO` in `pipeline/_cubability.py`), with a sentence of reasoning per kind in `DIFFERENCE_REMEDIES`; the report prints both. Moving a kind to another tier as tools change is a one-line edit plus its test.
 
@@ -352,7 +357,7 @@ A fresh parser instance per attempt (`dispatch_parser` always returns `X()`, nev
 On Phase 4 success, `cubability.extract_fingerprint(ds)` walks the resulting xarray `Dataset` metadata — no data values — and writes a JSON object with:
 
 - `dims: {name: size}`
-- `data_vars: {name: {dtype, dims, chunks, fill_value, codecs, decode_attrs, storage_fill_value}}`. A variable VirtualiZarr leaves virtual is backed by a `ManifestArray`: its `chunks`, `codecs` (type names only) and `storage_fill_value` come from the array's Zarr metadata. For other variables `chunks` and `codecs` come from `var.encoding`.
+- `data_vars: {name: {dtype, dims, chunks, fill_value, codecs, decode_attrs, storage_fill_value, codec_config, unwritten_chunks}}`. `codec_config` is a digest of the codec chain with its parameters; `unwritten_chunks` is true when the chunk manifest has chunks with no reference. A variable VirtualiZarr leaves virtual is backed by a `ManifestArray`: its `chunks`, `codecs` (type names only) and `storage_fill_value` come from the array's Zarr metadata. For other variables `chunks` and `codecs` come from `var.encoding`.
 - `coords: {name: {dtype, dims, shape, values_hash, min, max, decode_attrs}}` — coord values are hashed (`sha256(arr.tobytes())`) and reduced to sorted-endpoints so inter-granule compatibility can be checked without paying the round-trip cost.
 - `decode_attrs` holds the attributes a CF decoder reads (`units`, `calendar`, `scale_factor`, `add_offset`, `_FillValue`, `missing_value`) as strings. They are read from `var.attrs` and `var.encoding`, because a virtual variable still has them in `attrs` while a loaded, decoded one has had them moved to `encoding`.
 
@@ -362,7 +367,7 @@ Reviewers should weigh in on whether this is a faithful enough summary for the c
 
 ### What's not exercised
 
-- `.compute()` / data reads — only metadata-level opens.
+- `.compute()` / data reads — only metadata-level opens, unless `attempt --read-check` is used (see below).
 - Writing (e.g. to Icechunk). The survey stops at an in-memory virtual dataset.
 - Concat across granules. Cubability is a *feasibility check*, not an actual combine — no `xr.concat` is ever run.
 
@@ -378,7 +383,9 @@ Failure modes this leaves uncaught:
 
 Reads through the virtual store are tested elsewhere — VirtualiZarr's own per-format test suite — so this survey trusts construction success as a proxy for readability. That trust is the right tradeoff while the survey's job is breadth (parser coverage across NASA), not re-litigating per-format correctness. It becomes the wrong tradeoff if the survey's outputs are cited as "VirtualiZarr supports N% of NASA collections" without qualification.
 
-Two designed avenues to close the gap, in increasing thoroughness and cost:
+**Implemented: `attempt --read-check`.** With `--access external`, where the granule is already on disk, each granule that parses is read back through its `ManifestStore` and every variable is compared, undecoded, with the same variable read from the cached file with h5py (`pipeline/_readcheck.py`). Text variables and variables over 512 MB decoded are skipped. The outcome goes into `read_*` columns of the per-granule Parquet log and a "Read validation" section of the report. It covers HDF5 and netCDF-4, runs after the timeout-guarded phases, and never fails an attempt: a check that cannot run is recorded as such. Not covered: other formats, `--access direct`, and values after CF decoding.
+
+The two avenues as originally designed, in increasing thoroughness and cost (the implementation is avenue 2 with h5py in place of xarray on the source side, which avoids a curated ignore list for backend attribute drift):
 
 1. **Slice-and-compare per granule.** Pick one numeric data variable, read its first chunk through the virtual dataset, and read the same slice directly from the source file (h5py for HDF5/NetCDF4, format-specific readers elsewhere). Compare with `numpy.array_equal` / `numpy.allclose`. Cost: roughly one extra chunk fetch per attempt. Catches: wrong-bytes, wrong-codec, wrong-fill in chunk #0. Misses: failures that only manifest in later chunks or in non-sampled variables.
 2. **Cache + full xarray-native compare.** With `--access external` (where the granule is already cached locally), open the cached file with `xr.open_dataset(...)` (or rioxarray / astropy where needed) using matched decode kwargs (`decode_cf=False, mask_and_scale=False`) and compare against the virtual dataset with `xr.testing.assert_allclose(..., equal_nan=True)`. Cost: full file load on both sides per attempt; potentially 10–100× slower. Catches: structural drift, wrong-bytes anywhere, missing variables, dtype/dim mismatches. Risk: false positives from attribute drift between backends — a curated ignore list is needed.
@@ -408,6 +415,8 @@ Two modes are supported end-to-end. `--access` plumbs through `sample` (which UR
 Both stores raise `AuthUnavailable` on missing credentials / tokens; the caller records the failure as a per-granule `AuthUnavailable` result rather than aborting.
 
 ## Local granule cache
+
+Outside AWS the survey downloads each granule whole, once, and parses the local copy. The alternative, letting the parser fetch only the metadata it needs over HTTPS, is slower: every small request pays an Earthdata Login redirect (about 80 s per 35 MB SWOT granule with VirtualiZarr's default block reader against about 12 s for a whole-file fetch, as measured by a hand-built SWOT cube). Fetching the file in parallel ranges was no faster here than `prefetch`'s single stream (7 s against 8 to 13 s for a 34 MB granule, 21 s against 16 s for 84 MB, one workstation), so `prefetch` keeps the simpler single request.
 
 Re-running `attempt` after a VirtualiZarr bump, a taxonomy refinement, or a new override means re-fetching bytes for every sampled granule. The same applies to `investigate` iteration on a single granule's parser kwargs. Most failures the survey records are properties of the granule (parser bug, malformed file, unsupported codec) rather than the network path, so reading from a local cache between iterations does not mask the signal.
 
