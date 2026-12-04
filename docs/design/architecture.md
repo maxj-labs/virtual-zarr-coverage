@@ -434,6 +434,7 @@ Two modes are supported end-to-end. `--access` plumbs through `sample` (which UR
 - Credentials are requested once when a store is first asked for, so a refusal (credentials not issued, a EULA not accepted) is recorded as `AUTH_UNAVAILABLE` and not as an opaque error from inside a parser.
 - The script `investigate` generates builds its S3 store through the same `DAACStoreCache`, so it asks the same endpoint the survey did.
 - `earthaccess` is still used for CMR searches (`discover`, `sample`).
+- **Archive check:** before each read, a HEAD request asks whether the object is in one of S3 Intelligent-Tiering's two opt-in archive tiers. Such an object cannot be read until it is restored, so it is recorded as `ARCHIVED` (not assessed) and is not read. A HEAD request does not count as access and does not move the object to a dearer tier; a read does, which is a cost to the data provider (see [What a survey run costs](cost.md#storage-tiers)). The check is best-effort: if it fails, the read goes ahead.
 - **Forbidden abort:** if five consecutive attempts in direct mode classify as `Bucket.FORBIDDEN` (403 / AccessDenied), the run aborts with a message suggesting `--access external` and reminding the user that sampled URLs differ between modes and must be regenerated. This catches the common "running outside us-west-2" footgun fast.
 
 ### `external`

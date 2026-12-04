@@ -422,3 +422,15 @@ def test_an_ambiguous_join_axis_is_not_assessed_even_with_other_findings():
         "assess:join-ambiguous-axis",
     ]
     assert readiness(features) is Readiness.NOT_ASSESSED
+
+
+def test_an_archived_granule_is_not_assessed_and_says_why():
+    (feature,) = _features(
+        CubabilityResult(CubabilityVerdict.NOT_ATTEMPTED),
+        failures=[("parse", Bucket.ARCHIVED)],
+        parse_verdict="all_fail",
+        dataset_verdict="not_attempted",
+        datatree_verdict="not_attempted",
+    )
+    assert feature.status is FeatureStatus.NOT_ASSESSED
+    assert "archive tier" in feature.label
