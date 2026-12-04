@@ -142,6 +142,11 @@ def dispatch_parser(
     if family is FormatFamily.ZARR:
         return ZarrParser(**kw)
     if family is FormatFamily.GEOTIFF:
+        # A cloud-optimized GeoTIFF holds reduced-resolution overviews beside
+        # the image. Read together they share dimension names at different
+        # sizes, and neither a Dataset nor a DataTree opens. The image is the
+        # data, so read it alone unless an override asks otherwise.
+        kw.setdefault("ifd", 0)
         return VirtualTIFF(**kw)
     return None
 
@@ -676,6 +681,34 @@ class ResultWriter:
             self._flush(daac)
 
 
+_HDF5_FAMILIES = {FormatFamily.NETCDF4, FormatFamily.HDF5}
+
+
+def _family_for(collection_family: str | None, url: str | None) -> str | None:
+    """The format family to parse a sampled file as.
+
+    Normally the collection's. When the file's own extension names a
+    different kind of format, the file wins: a collection can declare one
+    format and keep its data in another (OPERA RTC declares HDF5 and holds
+    its imagery in GeoTIFFs). netCDF-4 and HDF5 are one kind, so a ``.h5``
+    file in a netCDF-4 collection changes nothing.
+    """
+    from vzc.core.formats import classify_format
+
+    by_extension = classify_format(None, url) if url else None
+    if by_extension is None or collection_family is None:
+        return collection_family
+    try:
+        declared = FormatFamily(collection_family)
+    except ValueError:
+        return collection_family
+    if by_extension is declared or (
+        by_extension in _HDF5_FAMILIES and declared in _HDF5_FAMILIES
+    ):
+        return collection_family
+    return by_extension.value
+
+
 def s3_credentials_endpoint(collection: Any) -> str | None:
     """The collection's own S3 credentials endpoint.
 
@@ -713,14 +746,15 @@ def _pending_attempts(
     out: list[PendingGranule] = []
     for g in pending:
         coll = coll_by_id[g.collection_concept_id]
+        data_url = g.url_for(access)
         out.append(
             PendingGranule(
                 collection_concept_id=g.collection_concept_id,
                 granule_concept_id=g.granule_concept_id,
-                data_url=g.url_for(access),
+                data_url=data_url,
                 daac=coll.daac,
                 provider=coll.provider,
-                format_family=coll.format_family,
+                format_family=_family_for(coll.format_family, data_url),
                 s3_credentials_endpoint=s3_credentials_endpoint(coll),
             )
         )

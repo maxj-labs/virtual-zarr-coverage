@@ -333,6 +333,18 @@ return ObjectStoreRegistry({f"{scheme}://{bucket}": store})
 
 One registry entry per attempt, keyed by `scheme://netloc`. In direct mode the netloc is an S3 bucket; in external mode it is a DAAC HTTPS host. This works because every URL for a given attempt lives under one host / bucket; VirtualiZarr parsers that follow internal references (e.g. DMR++ pointing to a sidecar) within the same host / bucket are naturally covered, but cross-host references are not.
 
+### Granules with several files, and GeoTIFF overviews
+
+A granule can list several files, and the format a collection declares in CMR does not always say which one holds the data. OPERA RTC-S1 declares HDF5; its `.h5` is 100 KB of metadata and its imagery is in GeoTIFFs. Two rules follow.
+
+**`sample` picks the data file.** Among a granule's links whose extension is an array format the survey reads, it takes the largest when CMR gives file sizes for more than one; otherwise one in the collection's declared format, counting netCDF-4 and HDF5 as one family; otherwise the first link. The size it records is that file's.
+
+**`attempt` parses a file as what it is.** When the sampled file's extension names a different kind of format from the collection's, the file wins, so the GeoTIFF in an "HDF5" collection goes to the GeoTIFF parser. A `.h5` file in a netCDF-4 collection changes nothing.
+
+Only one file per granule is read. A granule whose variables are spread over several files (one GeoTIFF per polarization or band) is surveyed through one of them.
+
+**GeoTIFFs are read at full resolution.** A cloud-optimized GeoTIFF holds reduced-resolution overviews beside the image. Read together they share dimension names at different sizes, and neither a Dataset nor a DataTree opens. `dispatch_parser` therefore passes `ifd=0` to the GeoTIFF parser unless an override sets `ifd` itself.
+
 ### HDF4
 
 `HDF4Parser` (VirtualiZarr 2.8) is dispatched for the HDF4 family. Three things about it shape how the survey uses it and reads its results.

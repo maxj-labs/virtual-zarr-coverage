@@ -1194,3 +1194,53 @@ def test_other_formats_from_a_live_store_are_not_fetched_whole(monkeypatch):
     )
     assert store.requested == []
     assert calls["url"] == "s3://bucket/a.nc"
+
+
+# --- The parser follows the file, not only the collection's declared format ---
+
+
+def _pending_family(tmp_path, *, collection_family: str, url: str) -> str:
+    from datetime import datetime, timezone
+
+    from tests.conftest import make_collection, make_granule, make_state
+    from vzc.pipeline._attempt import _pending_attempts
+
+    state = make_state(
+        collections=[make_collection("C1", format_family=collection_family)],
+        granules=[
+            make_granule("C1", "G1", s3_url=url, sampled_at=datetime.now(timezone.utc))
+        ],
+    )
+    (row,) = _pending_attempts(state, "direct", tmp_path)
+    return row["format_family"]
+
+
+def test_a_geotiff_in_a_collection_declared_hdf5_is_read_as_geotiff(tmp_path):
+    """OPERA RTC: CMR says HDF5, the data file is a GeoTIFF."""
+    family = _pending_family(tmp_path, collection_family="HDF5", url="s3://b/G1_VH.tif")
+    assert family == "GeoTIFF"
+
+
+def test_netcdf4_and_hdf5_keep_the_collections_family(tmp_path):
+    """A .h5 file in a netCDF-4 collection is not a change of parser."""
+    family = _pending_family(tmp_path, collection_family="NetCDF4", url="s3://b/G1.h5")
+    assert family == "NetCDF4"
+
+
+def test_a_file_with_no_known_extension_keeps_the_collections_family(tmp_path):
+    family = _pending_family(tmp_path, collection_family="HDF4", url="s3://b/G1.dat")
+    assert family == "HDF4"
+
+
+# --- GeoTIFF: the full-resolution image, not its overviews -------------------
+
+
+def test_geotiff_is_read_at_full_resolution_by_default():
+    """A COG holds reduced-resolution overviews beside the image. Read flat,
+    they share dimension names at different sizes and nothing opens."""
+    assert dispatch_parser(FormatFamily.GEOTIFF)._ifd == 0
+
+
+def test_an_override_can_choose_another_image_in_a_geotiff():
+    assert dispatch_parser(FormatFamily.GEOTIFF, kwargs={"ifd": 2})._ifd == 2
+    assert dispatch_parser(FormatFamily.GEOTIFF, kwargs={"ifd": None})._ifd is None
