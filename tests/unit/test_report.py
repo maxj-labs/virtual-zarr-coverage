@@ -43,6 +43,12 @@ _RESULT_SCHEMA = pa.schema(
         ("timed_out_phase", pa.string()),
         ("duration_s", pa.float64()),
         ("fingerprint", pa.string()),
+        ("read_checked", pa.bool_()),
+        ("read_equal", pa.int64()),
+        ("read_different", pa.int64()),
+        ("read_skipped", pa.int64()),
+        ("read_different_variables", pa.string()),
+        ("read_error", pa.string()),
     ]
 )
 
@@ -814,3 +820,122 @@ def test_collections_table_shows_the_remedy_tier():
     text = _difference_report()
     assert "BUILD_OPTION" in _table_row(text, "C_TIME")
     assert "PROTOTYPE" in _table_row(text, "C_CODEC")
+
+
+def _two_era_results(tmp_state_path, tmp_results_dir, level: str):
+    """One collection whose third granule uses another codec."""
+    import json
+
+    from vzc.render._aggregate import cubability_results
+
+    _seed(
+        tmp_state_path,
+        make_collection("C_ERAS", num_granules=3, processing_level=level),
+    )
+    now = datetime.now(timezone.utc)
+    later = json.loads(_make_fp("c", 20, 29))
+    later["data_vars"]["temp"]["codecs"] = ["Zstd"]
+    _write_results(
+        tmp_results_dir / "DAAC=PODAAC" / "part-0000.parquet",
+        [
+            _row("C_ERAS", "G-2019", fingerprint=_make_fp("a", 0, 9), now=now),
+            _row("C_ERAS", "G-2020", fingerprint=_make_fp("b", 10, 19), now=now),
+            _row("C_ERAS", "G-2021", fingerprint=json.dumps(later), now=now),
+        ],
+    )
+    verdicts = collection_verdicts(load_state(tmp_state_path), tmp_results_dir)
+    return cubability_results(tmp_results_dir, verdicts)["C_ERAS"]
+
+
+def test_differences_name_the_granules_on_each_side(tmp_state_path, tmp_results_dir):
+    result = _two_era_results(tmp_state_path, tmp_results_dir, "L3")
+    assert "G-2019, G-2020 | G-2021" in result.differences[0].detail
+
+
+def test_granules_below_the_cube_level_are_still_compared(
+    tmp_state_path, tmp_results_dir
+):
+    """The verdict stays EXCLUDED_BY_POLICY; what the granules do is recorded."""
+    from vzc.pipeline._cubability import (
+        CubabilityVerdict,
+        DifferenceKind,
+        RemedyTier,
+    )
+
+    result = _two_era_results(tmp_state_path, tmp_results_dir, "L2")
+
+    assert result.verdict is CubabilityVerdict.EXCLUDED_BY_POLICY
+    assert "L2" in result.reason
+    assert [d.kind for d in result.differences] == [DifferenceKind.CODECS_DIFFER]
+    assert result.remedy_tier is RemedyTier.PROTOTYPE
+    assert DifferenceKind.CODECS_DIFFER in result.kinds_checked
+    assert result.concat_dim == "time"
+
+
+# --- Read validation ---------------------------------------------------------
+
+
+def _read_rows(now):
+    def row(cid, gid, **read):
+        return {**_row(cid, gid, now=now), **read}
+
+    return [
+        row("C_OK", "G1", read_checked=True, read_equal=5, read_different=0),
+        row("C_OK", "G2", read_checked=True, read_equal=5, read_different=0),
+        row(
+            "C_BAD",
+            "G1",
+            read_checked=True,
+            read_equal=4,
+            read_different=1,
+            read_different_variables="temp",
+        ),
+        row("C_BAD", "G2", read_checked=True, read_equal=5, read_different=0),
+        row("C_ERR", "G1", read_checked=False, read_error="OSError: boom"),
+        row("C_NONE", "G1"),
+    ]
+
+
+def test_read_checks_are_summarised_per_collection(tmp_results_dir):
+    from vzc.render._aggregate import read_check_results
+
+    _write_results(
+        tmp_results_dir / "DAAC=PODAAC" / "part-0000.parquet",
+        _read_rows(datetime.now(timezone.utc)),
+    )
+
+    summary = read_check_results(tmp_results_dir)
+
+    assert set(summary) == {"C_OK", "C_BAD", "C_ERR"}
+    assert summary["C_OK"].granules_checked == 2
+    assert summary["C_OK"].granules_equal == 2
+    assert summary["C_BAD"].granules_equal == 1
+    assert summary["C_BAD"].different_variables == ["temp"]
+    assert summary["C_ERR"].granules_checked == 0
+    assert summary["C_ERR"].errors == ["OSError: boom"]
+
+
+def test_report_has_a_read_validation_section_when_checks_were_run(tmp_results_dir):
+    from vzc.render._aggregate import read_check_results
+    from vzc.render._markdown import render_report
+
+    _write_results(
+        tmp_results_dir / "DAAC=PODAAC" / "part-0000.parquet",
+        _read_rows(datetime.now(timezone.utc)),
+    )
+
+    text = render_report(
+        [], {}, {}, {}, [], [], read_checks=read_check_results(tmp_results_dir)
+    )
+
+    assert "## Read validation" in text
+    assert _table_row(text, "Every checked granule equal").split("|")[2].strip() == "1"
+    assert _table_row(text, "A variable differed").split("|")[2].strip() == "1"
+    assert _table_row(text, "Check could not run").split("|")[2].strip() == "1"
+    assert "temp" in _table_row(text, "C_BAD")
+
+
+def test_report_has_no_read_validation_section_when_none_were_run():
+    from vzc.render._markdown import render_report
+
+    assert "## Read validation" not in render_report([], {}, {}, {}, [], [])

@@ -79,14 +79,18 @@ class DifferenceKind(StrEnum):
     DTYPE_DIFFERS = "DTYPE_DIFFERS"
     DIMS_DIFFER = "DIMS_DIFFER"
     CODECS_DIFFER = "CODECS_DIFFER"
+    CODEC_PARAMETERS_DIFFER = "CODEC_PARAMETERS_DIFFER"
     TIME_ENCODING_DIFFERS = "TIME_ENCODING_DIFFERS"
     UNITS_DIFFER = "UNITS_DIFFER"
     PACKING_DIFFERS = "PACKING_DIFFERS"
     FILL_VALUE_DIFFERS = "FILL_VALUE_DIFFERS"
+    UNWRITTEN_CHUNK_FILL_DIFFERS = "UNWRITTEN_CHUNK_FILL_DIFFERS"
+    NEEDS_NEW_DIMENSION = "NEEDS_NEW_DIMENSION"
     DIM_SIZE_DIFFERS = "DIM_SIZE_DIFFERS"
     COORD_VALUES_DIFFER = "COORD_VALUES_DIFFER"
     CHUNK_SHAPE_DIFFERS = "CHUNK_SHAPE_DIFFERS"
     INTERIOR_PARTIAL_CHUNK = "INTERIOR_PARTIAL_CHUNK"
+    COINCIDENT_GRANULES = "COINCIDENT_GRANULES"
     CONCAT_COORD_OVERLAPS = "CONCAT_COORD_OVERLAPS"
 
 
@@ -100,10 +104,14 @@ _KIND_INFO: dict[DifferenceKind, tuple[RemedyTier, bool]] = {
     DifferenceKind.DTYPE_DIFFERS: (RemedyTier.PROTOTYPE, False),
     DifferenceKind.DIMS_DIFFER: (RemedyTier.NO_KNOWN_ROUTE, False),
     DifferenceKind.CODECS_DIFFER: (RemedyTier.PROTOTYPE, False),
+    DifferenceKind.CODEC_PARAMETERS_DIFFER: (RemedyTier.PROTOTYPE, False),
     DifferenceKind.TIME_ENCODING_DIFFERS: (RemedyTier.BUILD_OPTION, True),
     DifferenceKind.UNITS_DIFFER: (RemedyTier.NO_KNOWN_ROUTE, True),
     DifferenceKind.PACKING_DIFFERS: (RemedyTier.PROTOTYPE, True),
-    DifferenceKind.FILL_VALUE_DIFFERS: (RemedyTier.PROTOTYPE, True),
+    DifferenceKind.FILL_VALUE_DIFFERS: (RemedyTier.BUILD_OPTION, True),
+    DifferenceKind.UNWRITTEN_CHUNK_FILL_DIFFERS: (RemedyTier.PROTOTYPE, True),
+    DifferenceKind.NEEDS_NEW_DIMENSION: (RemedyTier.BUILD_OPTION, True),
+    DifferenceKind.COINCIDENT_GRANULES: (RemedyTier.BUILD_OPTION, True),
     DifferenceKind.DIM_SIZE_DIFFERS: (RemedyTier.NO_KNOWN_ROUTE, False),
     DifferenceKind.COORD_VALUES_DIFFER: (RemedyTier.NO_KNOWN_ROUTE, False),
     DifferenceKind.CHUNK_SHAPE_DIFFERS: (RemedyTier.PROTOTYPE, False),
@@ -129,6 +137,12 @@ DIFFERENCE_REMEDIES: dict[DifferenceKind, str] = {
         "A Zarr array has one codec chain; joining needs a codec chosen per "
         "chunk, which only prototype codecs provide."
     ),
+    DifferenceKind.CODEC_PARAMETERS_DIFFER: (
+        "The codecs match by name but not by parameter. Some parameters (a "
+        "deflate level) do not change decoding and could be made equal when "
+        "building; others (a shuffle element size) do, and need a codec "
+        "chosen per chunk."
+    ),
     DifferenceKind.TIME_ENCODING_DIFFERS: (
         "Load the variable when building the store so each granule is decoded "
         "with its own units and calendar. Kept as virtual references, every "
@@ -143,9 +157,25 @@ DIFFERENCE_REMEDIES: dict[DifferenceKind, str] = {
         "joining needs them set per chunk, which only prototype codecs provide."
     ),
     DifferenceKind.FILL_VALUE_DIFFERS: (
-        "One array has one fill value for chunks that were never written; "
-        "it matters only where a granule leaves chunks unwritten, and then "
-        "needs a per-chunk fill, which only prototype codecs provide."
+        "One array has one stored fill value. With every chunk written it is "
+        "never read in a Zarr v3 store, so write v3 (Icechunk); in Zarr v2 or "
+        "Kerchunk output it is also the missing-value mask when the variable "
+        "has no CF _FillValue."
+    ),
+    DifferenceKind.UNWRITTEN_CHUNK_FILL_DIFFERS: (
+        "A granule leaves chunks unwritten, and they read as the array's one "
+        "stored fill value, which is not that granule's; a fill value per "
+        "chunk needs prototype codecs."
+    ),
+    DifferenceKind.NEEDS_NEW_DIMENSION: (
+        "No dimension varies between the granules, so there is nothing to "
+        "concatenate along: give each granule a position on a new dimension "
+        "(a time, or a cycle and pass) when building the store."
+    ),
+    DifferenceKind.COINCIDENT_GRANULES: (
+        "Two granules cover the same span along the concat dimension, as a "
+        "forward-stream file and its reprocessed replacement do; choose one "
+        "per slot when building the store."
     ),
     DifferenceKind.DIM_SIZE_DIFFERS: (
         "The granules differ in extent on a dimension other than the one they "
@@ -340,6 +370,35 @@ def extract_fingerprint(ds: xr.Dataset) -> Fingerprint:
         fv = getattr(_zarr_metadata(var), "fill_value", None)
         return _scalar_str(fv) if fv is not None else None
 
+    def _codec_config(var: Any) -> str | None:
+        """Digest of the codec chain with its parameters, names included."""
+        metadata = _zarr_metadata(var)
+        if metadata is None:
+            return None
+        try:
+            codecs = metadata.to_dict().get("codecs")
+            text = json.dumps(codecs, sort_keys=True, default=str)
+        except Exception:
+            return None
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    def _unwritten_chunks(var: Any) -> bool | None:
+        """Whether the manifest has chunks with no reference (never written)."""
+        variable = getattr(var, "variable", var)
+        manifest = getattr(getattr(variable, "_data", None), "manifest", None)
+        if manifest is None:
+            return None
+        try:
+            total = int(np.prod(manifest.shape_chunk_grid))
+            paths = getattr(manifest, "_paths", None)
+            if paths is not None:
+                written = int((np.asarray(paths) != "").sum())
+            else:
+                written = sum(1 for _ in manifest.iter_nonempty_paths())
+        except Exception:
+            return None
+        return written < total
+
     def _decode_attrs(var: Any) -> dict[str, str]:
         merged = {**(getattr(var, "attrs", {}) or {})}
         merged.update(getattr(var, "encoding", {}) or {})
@@ -363,6 +422,12 @@ def extract_fingerprint(ds: xr.Dataset) -> Fingerprint:
             decode_attrs=_decode_attrs(var),
             storage_fill_value=_storage_fill_value(var),
         )
+        codec_config = _codec_config(var)
+        if codec_config is not None:
+            data_vars[str(name)]["codec_config"] = codec_config
+        unwritten = _unwritten_chunks(var)
+        if unwritten is not None:
+            data_vars[str(name)]["unwritten_chunks"] = unwritten
 
     coords: dict[str, CoordInfo] = {}
     for name, var in ds.coords.items():
@@ -443,6 +508,20 @@ def _as_float(s: str | None, default: float) -> float | str:
         return s
 
 
+def _sides(values: list[Any], labels: list[str] | None) -> str:
+    """Which granules hold which value: ``" [G1, G2 | G3]"``, or ``""``.
+
+    A sample can straddle two eras of a record. Naming the granules on each
+    side of a difference shows whether it splits the sample cleanly in two.
+    """
+    if labels is None:
+        return ""
+    groups: dict[str, list[str]] = {}
+    for value, label in zip(values, labels):
+        groups.setdefault(str(value), []).append(label)
+    return " [" + " | ".join(", ".join(g) for g in groups.values()) + "]"
+
+
 def _calendar(name: str | None) -> str:
     """CF's default calendar is ``standard``, which ``gregorian`` also names."""
     lowered = (name or "standard").lower()
@@ -459,7 +538,9 @@ def _attributes_recorded(fps: list[Fingerprint], key: str) -> bool:
     return bool(entries) and all(key in e for e in entries)
 
 
-def _attribute_differences(name: str, entries: list[Any]) -> list[Difference]:
+def _attribute_differences(
+    name: str, entries: list[Any], labels: list[str] | None = None
+) -> list[Difference]:
     """Differences in what a decoder would do with one variable's bytes.
 
     `entries` holds the variable's fingerprint entry from every granule. A
@@ -483,7 +564,12 @@ def _attribute_differences(name: str, entries: list[Any]) -> list[Difference]:
                 Difference(
                     DifferenceKind.TIME_ENCODING_DIFFERS,
                     name,
-                    f"{name} is encoded with different " + " and ".join(parts),
+                    f"{name} is encoded with different "
+                    + " and ".join(parts)
+                    + _sides(
+                        [(a.get("units"), _calendar(a.get("calendar"))) for a in attrs],
+                        labels,
+                    ),
                 )
             )
         elif len(units) > 1:
@@ -491,7 +577,8 @@ def _attribute_differences(name: str, entries: list[Any]) -> list[Difference]:
                 Difference(
                     DifferenceKind.UNITS_DIFFER,
                     name,
-                    f"{name} has different units: {sorted(str(u) for u in units)}",
+                    f"{name} has different units: {sorted(str(u) for u in units)}"
+                    + _sides([a.get("units") for a in attrs], labels),
                 )
             )
 
@@ -512,21 +599,41 @@ def _attribute_differences(name: str, entries: list[Any]) -> list[Difference]:
                 Difference(
                     DifferenceKind.PACKING_DIFFERS,
                     name,
-                    f"{name} is packed differently: " + "; ".join(differing),
+                    f"{name} is packed differently: "
+                    + "; ".join(differing)
+                    + _sides(
+                        [
+                            (
+                                _as_float(a.get("scale_factor"), 1.0),
+                                _as_float(a.get("add_offset"), 0.0),
+                                a.get("_FillValue"),
+                                a.get("missing_value"),
+                            )
+                            for a in attrs
+                        ],
+                        labels,
+                    ),
                 )
             )
 
     if all("storage_fill_value" in e for e in entries):
         fills = {e["storage_fill_value"] for e in entries}
         if len(fills) > 1:
-            out.append(
-                Difference(
-                    DifferenceKind.FILL_VALUE_DIFFERS,
-                    name,
-                    f"{name} has different stored fill values: "
-                    f"{sorted(str(f) for f in fills)}",
-                )
+            detail = (
+                f"{name} has different stored fill values: "
+                f"{sorted(str(f) for f in fills)}"
             )
+            sides = _sides([e["storage_fill_value"] for e in entries], labels)
+            if not all("unwritten_chunks" in e for e in entries):
+                kind = DifferenceKind.FILL_VALUE_DIFFERS
+                detail += " (unwritten chunks not recorded)"
+            elif any(e["unwritten_chunks"] for e in entries):
+                kind = DifferenceKind.UNWRITTEN_CHUNK_FILL_DIFFERS
+                detail += ", and a sampled granule has unwritten chunks"
+            else:
+                kind = DifferenceKind.FILL_VALUE_DIFFERS
+                detail += "; every sampled chunk is written"
+            out.append(Difference(kind, name, detail + sides))
     return out
 
 
@@ -536,7 +643,9 @@ def _shared_data_vars(fps: list[Fingerprint]) -> list[str]:
     return [name for name in fps[0]["data_vars"] if name in shared]
 
 
-def _per_variable_differences(fps: list[Fingerprint]) -> list[Difference]:
+def _per_variable_differences(
+    fps: list[Fingerprint], labels: list[str] | None = None
+) -> list[Difference]:
     out: list[Difference] = []
     for name in _shared_data_vars(fps):
         entries = [fp["data_vars"][name] for fp in fps]
@@ -546,7 +655,8 @@ def _per_variable_differences(fps: list[Fingerprint]) -> list[Difference]:
                 Difference(
                     DifferenceKind.DTYPE_DIFFERS,
                     name,
-                    f"variable {name} has inconsistent dtype: {sorted(dtypes)}",
+                    f"variable {name} has inconsistent dtype: {sorted(dtypes)}"
+                    + _sides([e["dtype"] for e in entries], labels),
                 )
             )
         dims_set = {tuple(e["dims"]) for e in entries}
@@ -566,18 +676,34 @@ def _per_variable_differences(fps: list[Fingerprint]) -> list[Difference]:
                     DifferenceKind.CODECS_DIFFER,
                     name,
                     f"variable {name} has inconsistent codecs: "
-                    f"{sorted(str(c) for c in codecs_set)}",
+                    f"{sorted(str(c) for c in codecs_set)}"
+                    + _sides([tuple(e["codecs"]) for e in entries], labels),
                 )
             )
-        out.extend(_attribute_differences(name, entries))
+        elif all("codec_config" in e for e in entries):
+            if len({e["codec_config"] for e in entries}) > 1:
+                out.append(
+                    Difference(
+                        DifferenceKind.CODEC_PARAMETERS_DIFFER,
+                        name,
+                        f"variable {name} uses codecs {entries[0]['codecs']} "
+                        "with different parameters"
+                        + _sides([e["codec_config"] for e in entries], labels),
+                    )
+                )
+        out.extend(_attribute_differences(name, entries, labels))
     return out
 
 
-def _coord_attribute_differences(fps: list[Fingerprint]) -> list[Difference]:
+def _coord_attribute_differences(
+    fps: list[Fingerprint], labels: list[str] | None = None
+) -> list[Difference]:
     out: list[Difference] = []
     shared = _in_every([set(fp["coords"]) for fp in fps])
     for name in sorted(shared):
-        out.extend(_attribute_differences(name, [fp["coords"][name] for fp in fps]))
+        out.extend(
+            _attribute_differences(name, [fp["coords"][name] for fp in fps], labels)
+        )
     return out
 
 
@@ -611,11 +737,9 @@ def _detect_concat_dim(
         candidates = hash_only_varying
 
     if len(candidates) == 0:
-        return (
-            CubabilityVerdict.INCONCLUSIVE,
-            "all granules identical; cannot identify concat dim",
-            None,
-        )
+        # Nothing varies: the granules share one layout and stack on a new
+        # dimension. FEASIBLE with no concat dim is how the caller sees that.
+        return CubabilityVerdict.FEASIBLE, "", None
     if len(candidates) > 1:
         return (
             CubabilityVerdict.INCONCLUSIVE,
@@ -668,7 +792,9 @@ def _non_concat_coord_differences(
 
 
 def _chunk_shape_differences(
-    fps: list[Fingerprint], concat_dim: str | None
+    fps: list[Fingerprint],
+    concat_dim: str | None,
+    labels: list[str] | None = None,
 ) -> list[Difference]:
     """Variables whose chunk shape differs between granules, on any dimension.
 
@@ -698,7 +824,11 @@ def _chunk_shape_differences(
                 )
         if parts:
             out.append(
-                Difference(DifferenceKind.CHUNK_SHAPE_DIFFERS, name, "; ".join(parts))
+                Difference(
+                    DifferenceKind.CHUNK_SHAPE_DIFFERS,
+                    name,
+                    "; ".join(parts) + _sides([tuple(c) for c in chunks_lists], labels),
+                )
             )
     return out
 
@@ -779,22 +909,40 @@ def _coord_endpoint(val: Any, dtype: Any) -> Any:
 
 
 def _concat_coord_overlap_differences(
-    fps: list[Fingerprint], concat_dim: str
+    fps: list[Fingerprint], concat_dim: str, labels: list[str] | None = None
 ) -> list[Difference]:
     """Check that the concat-dim coord ranges are monotonically non-overlapping.
 
     min/max are stored as native JSON values (ISO datetime strings, ints, floats,
     or strings) so Python's built-in comparison operators work directly.
     """
+    out: list[Difference] = []
     ranges: list[tuple[str | int | float, str | int | float]] = []
-    for fp in fps:
+    seen: dict[str, list[str]] = {}
+    for k, fp in enumerate(fps):
         c = fp["coords"].get(concat_dim)
         if c is None or c["min"] is None or c["max"] is None:
             return []  # no coord data; skip
+        # Granules with the very same coordinate values fill one slot twice.
+        # That is its own, milder finding; each slot is compared once below.
+        slot = seen.setdefault(c["values_hash"], [])
+        slot.append(labels[k] if labels else f"granule {k + 1}")
+        if c["values_hash"] and len(slot) > 1:
+            continue
         # min/max are non-None here; the union still includes str|int|float.
         mn: str | int | float = c["min"]
         mx: str | int | float = c["max"]
         ranges.append((mn, mx))
+    doubled = [g for h, g in seen.items() if h and len(g) > 1]
+    if doubled:
+        out.append(
+            Difference(
+                DifferenceKind.COINCIDENT_GRANULES,
+                concat_dim,
+                f"granules cover the same span along {concat_dim}: "
+                + "; ".join(", ".join(g) for g in doubled),
+            )
+        )
 
     try:
         # Values within a single collection are always the same type (datetime string,
@@ -803,21 +951,24 @@ def _concat_coord_overlap_differences(
         ranges.sort(key=lambda r: cast(Any, r[0]))
         for (mn1, mx1), (mn2, mx2) in zip(ranges, ranges[1:]):
             if cast(Any, mx1) > cast(Any, mn2):
-                return [
+                out.append(
                     Difference(
                         DifferenceKind.CONCAT_COORD_OVERLAPS,
                         concat_dim,
                         f"concat coord {concat_dim} overlaps or reverses between "
                         f"{mn1}..{mx1} and {mn2}..{mx2}",
                     )
-                ]
+                )
+                break
     except TypeError:
         # Mixed incompatible types; should not occur if extraction is consistent.
-        return []
-    return []
+        pass
+    return out
 
 
-def check_cubability(fingerprints: list[Fingerprint]) -> CubabilityResult:
+def check_cubability(
+    fingerprints: list[Fingerprint], labels: list[str] | None = None
+) -> CubabilityResult:
     """
     Compare a collection's per-granule fingerprints.
 
@@ -825,8 +976,16 @@ def check_cubability(fingerprints: list[Fingerprint]) -> CubabilityResult:
     ways the granules disagree and not only the first. The verdict is
     `INCOMPATIBLE` when any difference would stop a combine with released
     tools; `reason` is the first of those.
+
+    `labels` names the granules, one per fingerprint. When given, a
+    difference's detail ends with which granules fall on each side of it.
     """
-    fps = [fp for fp in fingerprints if fp]
+    if labels is not None and len(labels) != len(fingerprints):
+        raise ValueError("labels must match fingerprints one to one")
+    kept = [k for k, fp in enumerate(fingerprints) if fp]
+    fps = [fingerprints[k] for k in kept]
+    if labels is not None:
+        labels = [labels[k] for k in kept]
     if len(fps) < 2:
         return CubabilityResult(
             CubabilityVerdict.INCONCLUSIVE, reason="fewer than 2 fingerprints"
@@ -834,17 +993,28 @@ def check_cubability(fingerprints: list[Fingerprint]) -> CubabilityResult:
 
     differences: list[Difference] = []
     differences += _variable_set_differences(fps)
-    differences += _per_variable_differences(fps)
-    differences += _coord_attribute_differences(fps)
+    differences += _per_variable_differences(fps, labels)
+    differences += _coord_attribute_differences(fps, labels)
 
     concat_verdict, concat_reason, concat_dim = _detect_concat_dim(fps)
+    # No dimension varies: the granules stack on a new one. Then the checks
+    # that need a concat dim have nothing to find, and count as run.
+    stacks = concat_dim is None and concat_verdict is CubabilityVerdict.FEASIBLE
+    if stacks:
+        differences.append(
+            Difference(
+                DifferenceKind.NEEDS_NEW_DIMENSION,
+                "(new dimension)",
+                "no dimension varies between the granules; they join along a new one",
+            )
+        )
     if concat_dim is not None:
         differences += _non_concat_dim_size_differences(fps, concat_dim)
         differences += _non_concat_coord_differences(fps, concat_dim)
-    differences += _chunk_shape_differences(fps, concat_dim)
+    differences += _chunk_shape_differences(fps, concat_dim, labels)
     if concat_dim is not None:
         differences += _interior_partial_chunk_differences(fps, concat_dim)
-        differences += _concat_coord_overlap_differences(fps, concat_dim)
+        differences += _concat_coord_overlap_differences(fps, concat_dim, labels)
 
     checked = {
         DifferenceKind.VARIABLES_DIFFER,
@@ -853,6 +1023,10 @@ def check_cubability(fingerprints: list[Fingerprint]) -> CubabilityResult:
         DifferenceKind.CODECS_DIFFER,
         DifferenceKind.CHUNK_SHAPE_DIFFERS,
     }
+    if all("codec_config" in e for fp in fps for e in fp["data_vars"].values()) and any(
+        fp["data_vars"] for fp in fps
+    ):
+        checked.add(DifferenceKind.CODEC_PARAMETERS_DIFFER)
     if _attributes_recorded(fps, "decode_attrs"):
         checked |= {
             DifferenceKind.TIME_ENCODING_DIFFERS,
@@ -860,19 +1034,24 @@ def check_cubability(fingerprints: list[Fingerprint]) -> CubabilityResult:
             DifferenceKind.PACKING_DIFFERS,
         }
     if _attributes_recorded(fps, "storage_fill_value"):
-        checked.add(DifferenceKind.FILL_VALUE_DIFFERS)
-    if concat_dim is not None:
         checked |= {
+            DifferenceKind.FILL_VALUE_DIFFERS,
+            DifferenceKind.UNWRITTEN_CHUNK_FILL_DIFFERS,
+        }
+    if concat_dim is not None or stacks:
+        checked |= {
+            DifferenceKind.NEEDS_NEW_DIMENSION,
             DifferenceKind.DIM_SIZE_DIFFERS,
             DifferenceKind.COORD_VALUES_DIFFER,
             DifferenceKind.INTERIOR_PARTIAL_CHUNK,
+            DifferenceKind.COINCIDENT_GRANULES,
             DifferenceKind.CONCAT_COORD_OVERLAPS,
         }
 
     blocking = [d for d in differences if not d.silent]
     if blocking:
         verdict, reason = CubabilityVerdict.INCOMPATIBLE, blocking[0].detail
-    elif concat_dim is None:
+    elif concat_dim is None and not stacks:
         verdict, reason = concat_verdict, concat_reason
     else:
         verdict, reason = CubabilityVerdict.FEASIBLE, ""

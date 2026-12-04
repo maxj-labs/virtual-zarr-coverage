@@ -59,6 +59,10 @@ class VarInfo(TypedDict):
     decode_attrs: NotRequired[dict[str, str]]
     # Fill value of the stored array (the HDF5 or Zarr one, not CF's).
     storage_fill_value: NotRequired[str | None]
+    # Digest of the codec chain including its parameters.
+    codec_config: NotRequired[str]
+    # True when the chunk manifest has chunks with no reference.
+    unwritten_chunks: NotRequired[bool]
 
 
 class CoordInfo(TypedDict):

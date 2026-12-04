@@ -22,6 +22,7 @@ from vzc.pipeline._cubability import (
     fingerprint_from_json,
 )
 from vzc.core.processing_level import CUBE_MIN_RANK, parse_rank
+from vzc.pipeline._readcheck import ReadCheckSummary
 from vzc.state._results import iter_rows
 from vzc.state._io import SurveyState
 from vzc.core.taxonomy import classify
@@ -196,19 +197,23 @@ def taxonomy_counts(results_dir: Path | str, phase: str) -> dict[str, tuple[int,
 
 def _collection_fingerprints(
     results_dir: Path | str, verdicts: list[VerdictRow]
-) -> dict[str, list[Fingerprint]]:
-    """``{collection_concept_id: [fingerprint, ...]}`` for dataset all-pass collections."""
+) -> dict[str, list[tuple[str, Fingerprint]]]:
+    """``{collection_concept_id: [(granule_concept_id, fingerprint), ...]}`` for
+    dataset all-pass collections."""
     eligible = {v["concept_id"] for v in verdicts if v["dataset_verdict"] == "all_pass"}
     if not eligible:
         return {}
-    out: dict[str, list[Fingerprint]] = {}
+    out: dict[str, list[tuple[str, Fingerprint]]] = {}
     for r in iter_rows(results_dir):
         cid = r.get("collection_concept_id")
         if cid not in eligible or not r.get("dataset_success"):
             continue
         fp = fingerprint_from_json(r.get("fingerprint"))
         if fp is not None:
-            out.setdefault(cid, []).append(fp)
+            label = str(
+                r.get("granule_concept_id") or f"granule {len(out.get(cid, [])) + 1}"
+            )
+            out.setdefault(cid, []).append((label, fp))
     return out
 
 
@@ -221,17 +226,29 @@ def cubability_results(
     for v in verdicts:
         cid = v["concept_id"]
         rank = parse_rank(v["processing_level"])
-        if rank is not None and rank < CUBE_MIN_RANK:
+        excluded = rank is not None and rank < CUBE_MIN_RANK
+        compared: CubabilityResult | None = None
+        if v["dataset_verdict"] == "all_pass":
+            labelled = fps_by_coll.get(cid, [])
+            compared = check_cubability(
+                [fp for _, fp in labelled], labels=[label for label, _ in labelled]
+            )
+        if excluded:
+            # Below the cube level the collection stays out of the cubable
+            # rate, but a fixed-grid swath product can still stack (SWOT does),
+            # so what its granules do is recorded alongside the policy verdict.
             out[cid] = CubabilityResult(
                 CubabilityVerdict.EXCLUDED_BY_POLICY,
                 reason=f"processing_level={v['processing_level']} below L{CUBE_MIN_RANK}",
+                concat_dim=compared.concat_dim if compared else None,
+                differences=compared.differences if compared else [],
+                remedy_tier=compared.remedy_tier if compared else None,
+                kinds_checked=compared.kinds_checked if compared else frozenset(),
             )
-            continue
-        if v["dataset_verdict"] != "all_pass":
+        elif compared is None:
             out[cid] = CubabilityResult(CubabilityVerdict.NOT_ATTEMPTED)
-            continue
-        fps = fps_by_coll.get(cid, [])
-        out[cid] = check_cubability(fps)
+        else:
+            out[cid] = compared
     return out
 
 
@@ -341,3 +358,26 @@ def three_phase_rows(
             )
         )
     return rows
+
+
+def read_check_results(results_dir: Path | str) -> dict[str, ReadCheckSummary]:
+    """``{concept_id: ReadCheckSummary}`` for collections where a read check
+    was asked for. Collections attempted without ``--read-check`` are absent."""
+    out: dict[str, ReadCheckSummary] = {}
+    for r in iter_rows(results_dir):
+        checked = r.get("read_checked")
+        if checked is None:
+            continue
+        summary = out.setdefault(r["collection_concept_id"], ReadCheckSummary())
+        if not checked:
+            error = r.get("read_error") or "unknown error"
+            if error not in summary.errors:
+                summary.errors.append(error)
+            continue
+        summary.granules_checked += 1
+        if not r.get("read_different"):
+            summary.granules_equal += 1
+        for name in (r.get("read_different_variables") or "").split(", "):
+            if name and name not in summary.different_variables:
+                summary.different_variables.append(name)
+    return out

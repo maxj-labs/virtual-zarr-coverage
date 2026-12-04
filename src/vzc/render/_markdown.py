@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Literal
 
+from vzc.pipeline._readcheck import ReadCheckSummary
 from vzc.pipeline._cubability import (
     DIFFERENCE_REMEDIES,
     CubabilityResult,
@@ -246,7 +247,9 @@ def _render_differences(cube_results: dict[str, CubabilityResult]) -> list[str]:
 
     lines = ["### What it would take to join the granules\n"]
     lines.append(
-        f"{len(compared)} collection(s) had two or more granules compared. "
+        f"{len(compared)} collection(s) had two or more granules compared, "
+        "including any below the cube level (their verdict stays "
+        "EXCLUDED_BY_POLICY). "
         "Each is counted once, under its hardest difference. A verdict of "
         "FEASIBLE says a combine would not raise; the tier says whether its "
         "result can be trusted and what a join would need.\n"
@@ -291,6 +294,50 @@ def _render_differences(cube_results: dict[str, CubabilityResult]) -> list[str]:
     return lines
 
 
+def _render_read_checks(read_checks: dict[str, ReadCheckSummary]) -> list[str]:
+    """Render the read-validation outcome, when ``attempt --read-check`` ran.
+
+    Parsing and opening a granule fetch no chunk. This section is the only
+    evidence in the report that references resolve to the right bytes.
+    """
+    if not read_checks:
+        return []
+    equal = [
+        c
+        for c, s in read_checks.items()
+        if s.granules_checked and not s.different_variables and not s.errors
+    ]
+    different = {c: s for c, s in read_checks.items() if s.different_variables}
+    errored = {
+        c: s for c, s in read_checks.items() if s.errors and not s.different_variables
+    }
+    lines = ["## Read validation\n"]
+    lines.append(
+        "For these collections every variable of each sampled granule was read "
+        "through the virtual store and compared, undecoded, with the same "
+        "variable read straight from the file. Text variables and very large "
+        "ones are skipped.\n"
+    )
+    lines.append("| Outcome | Collections |\n|---|---:|")
+    lines.append(f"| Every checked granule equal | {len(equal)} |")
+    lines.append(f"| A variable differed | {len(different)} |")
+    lines.append(f"| Check could not run | {len(errored)} |")
+    lines.append("")
+    if different or errored:
+        lines.append(
+            "| concept_id | granules equal | variables that differed | error |"
+        )
+        lines.append("|---|---:|---|---|")
+        for cid, s in {**different, **errored}.items():
+            lines.append(
+                f"| {cid} | {s.granules_equal}/{s.granules_checked} | "
+                f"{', '.join(s.different_variables[:10]) or '-'} | "
+                f"{'; '.join(s.errors[:2]) or '-'} |"
+            )
+        lines.append("")
+    return lines
+
+
 def render_report(
     verdicts: list[VerdictRow],
     parse_tax: dict[str, tuple[int, int]],
@@ -303,6 +350,7 @@ def render_report(
     other_datatree_errors: list[tuple[int, str, str]] | None = None,
     metadata: RunMetadata | None = None,
     skipped_by_format: list[tuple[str, str, int, list[str]]] | None = None,
+    read_checks: dict[str, ReadCheckSummary] | None = None,
 ) -> str:
     """Render the full Markdown report from pre-computed phase verdicts and taxonomy counts."""
     fs = figure_stems or {}
@@ -452,6 +500,7 @@ def render_report(
         lines.append("")
 
     lines.extend(_render_differences(cube_results))
+    lines.extend(_render_read_checks(read_checks or {}))
 
     if "by_daac" in fs:
         lines.append("## By DAAC\n")
