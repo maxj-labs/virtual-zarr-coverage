@@ -7,8 +7,9 @@ DuckDB and matplotlib live elsewhere.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from vzc.features import (
     Feature,
@@ -264,27 +265,70 @@ _STATUS_WORDS: dict[FeatureStatus, str] = {
 }
 
 
-def _render_features(features: dict[str, list[Feature]]) -> list[str]:
+def _render_features(
+    features: dict[str, list[Feature]],
+    verdicts: list[VerdictRow] | None = None,
+) -> list[str]:
     """Render the report's lead: what each collection needs to be one collection.
 
     Three tables: collections by readiness; every required feature with how
     many collections need it and how many it alone would unlock; and each
     collection with its features. Collections skipped as non-array data are
     not in `features` and so not counted.
+
+    `verdicts` supplies each collection's short name and its granule count in
+    CMR. Counts are given in collections and in granules, because one
+    collection can hold six granules and another twenty million.
     """
     if not features:
         return []
-    by_readiness = Counter(readiness(f) for f in features.values())
+    info: dict[str, dict[str, Any]] = {v["concept_id"]: dict(v) for v in verdicts or []}
+
+    def name(cid: str) -> str:
+        return str(info.get(cid, {}).get("short_name") or cid)
+
+    def granules(cids: Iterable[str]) -> int:
+        return sum(int(info.get(c, {}).get("num_granules") or 0) for c in cids)
+
+    all_granules = granules(features)
+    weighted = all_granules > 0
+
+    def granule_cell(cids: Iterable[str], share: bool = False) -> str:
+        if not weighted:
+            return "-"
+        n = granules(cids)
+        if share:
+            percent = 100 * n / all_granules
+            if 0 < percent < 1:
+                shown = "<1"
+            elif 99 < percent < 100:
+                shown = ">99"
+            else:
+                shown = str(round(percent))
+            return f"{n:,} ({shown}%)"
+        return f"{n:,}"
+
+    by_readiness: dict[Readiness, list[str]] = {}
+    for cid, required in features.items():
+        by_readiness.setdefault(readiness(required), []).append(cid)
+
     lines = ["## What each collection needs\n"]
     lines.append(
         f"What it takes to present each of the {len(features)} array-like "
         "collections as one coherent virtual collection, judged from its "
         "sampled granules. A collection is counted once, under the hardest "
-        "thing it requires.\n"
+        "thing it requires. Granules are each collection's count in CMR, so "
+        "the granule columns weight a collection by the size of its archive; "
+        "they do not mean that many granules were opened.\n"
     )
-    lines.append("| Readiness | Collections | Meaning |\n|---|---:|---|")
+    lines.append(
+        "| Readiness | Collections | Granules | Meaning |\n|---|---:|---:|---|"
+    )
     for key, label, meaning in _READINESS_ROWS:
-        lines.append(f"| {label} | {by_readiness[key]} | {meaning} |")
+        cids = by_readiness.get(key, [])
+        lines.append(
+            f"| {label} | {len(cids)} | {granule_cell(cids, share=True)} | {meaning} |"
+        )
     lines.append("")
 
     counts = count_features(features)
@@ -294,7 +338,9 @@ def _render_features(features: dict[str, list[Feature]]) -> list[str]:
             'One row per capability some collection requires. "Only this '
             'missing" counts the collections for which that feature is the '
             "single thing not yet released, so building it would make them "
-            "ready; it does not apply to features already released. Status: "
+            'ready, and "granules unlocked" is the size of those '
+            "collections; neither applies to features already released. "
+            "Status: "
             "*released* (released tools do it, by default or as a build "
             "choice), *needs review* (a question about the data for someone "
             "who knows the product), *prototype* (done only with unreleased "
@@ -303,31 +349,37 @@ def _render_features(features: dict[str, list[Feature]]) -> list[str]:
             "assessed* (the survey could not look).\n"
         )
         lines.append(
-            "| Group | Feature | Status | Collections needing it | "
-            "Only this missing | Examples |\n|---|---|---|---:|---:|---|"
+            "| Group | Feature | Status | Collections needing it | Granules in them "
+            "| Only this missing | Granules unlocked | Examples |\n"
+            "|---|---|---|---:|---:|---:|---:|---|"
         )
         for c in counts:
-            unlocks = (
-                "-"
-                if c.feature.status
-                in (FeatureStatus.RELEASED, FeatureStatus.NOT_ASSESSED)
-                else str(len(c.only_one_missing))
+            applies = c.feature.status not in (
+                FeatureStatus.RELEASED,
+                FeatureStatus.NOT_ASSESSED,
             )
             lines.append(
                 f"| {c.feature.group.value} | {c.feature.label} | "
                 f"{_STATUS_WORDS[c.feature.status]} | {len(c.needed_by)} | "
-                f"{unlocks} | {', '.join(c.needed_by[:3])} |"
+                f"{granule_cell(c.needed_by)} | "
+                f"{len(c.only_one_missing) if applies else '-'} | "
+                f"{granule_cell(c.only_one_missing) if applies else '-'} | "
+                f"{', '.join(name(cid) for cid in c.needed_by[:3])} |"
             )
         lines.append("")
 
     labels = {key: label for key, label, _ in _READINESS_ROWS}
     lines.append("### By collection\n")
-    lines.append("| concept_id | Readiness | Features required |\n|---|---|---|")
-    for cid in sorted(features):
+    lines.append(
+        "| Collection | concept_id | Granules | Readiness | Features required |\n"
+        "|---|---|---:|---|---|"
+    )
+    for cid in sorted(features, key=lambda c: (name(c), c)):
         required = features[cid]
         listed = "; ".join(f"{f.label} ({_STATUS_WORDS[f.status]})" for f in required)
         lines.append(
-            f"| {cid} | {labels[readiness(required)]} | {listed or 'nothing'} |"
+            f"| {name(cid)} | {cid} | {granule_cell([cid])} | "
+            f"{labels[readiness(required)]} | {listed or 'nothing'} |"
         )
     lines.append("")
     return lines
@@ -511,7 +563,7 @@ def render_report(
 
     lines.extend(_render_reading_guide())
 
-    lines.extend(_render_features(features or {}))
+    lines.extend(_render_features(features or {}, verdicts))
 
     lines.append("## Overview\n")
     if "sankey" in fs:

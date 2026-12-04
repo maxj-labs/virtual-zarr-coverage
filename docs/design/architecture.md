@@ -707,9 +707,13 @@ A collection is described by the set of features it requires (`required_features
 
 The headline table (`count_features`) has one row per feature: how many collections need it, and for how many it is the **only thing missing**, meaning exactly one of the collection's features is not released and nothing about it went unassessed. That second number is what a maintainer or funder ranks by.
 
-The cubability verdict and the funnel remain, as diagnostics. "Cubable" in the funnel counts every `FEASIBLE` verdict, which includes collections with silent differences; readiness is the number to quote.
+The cubability verdict and the funnel remain, as diagnostics. Wherever a headline counts "cubable" (the funnel, the attrition diagram, the per-DAAC and per-format tables and charts, the history trend) it uses `CubabilityResult.joins_cleanly`, not the bare verdict: `FEASIBLE` and nothing harder than a build option. `FEASIBLE` alone only says a combine will not raise, and still holds for collections whose silent differences leave values wrong or undecided. Collections below the cube level stay out of that rate; readiness covers them.
 
-Limits: counts are of collections, unweighted by granule count, volume or use; a feature is "required" on the evidence of the sampled granules only; and "only this missing" assumes the feature's status is right, which for `prototype` rests on work outside this repository.
+The tables name collections by short name and give every count twice: in collections, and in granules, using each collection's granule count in CMR (carried on the verdict rows with its short name). The granule columns weight a collection by the size of its archive; they do not mean that many granules were opened.
+
+A granule that opens as a Dataset but yields no fingerprint drops out of the cross-granule comparison without a failure row, because `attempt` only logs a failed extraction. The aggregation detects that case from the Parquet log and reports it as its own `not assessed` feature, so a regression in fingerprint extraction shows up in the report instead of as a quiet fall in the number of collections compared.
+
+Limits: granule counts are not volume or use; a feature is "required" on the evidence of the sampled granules only; and "only this missing" assumes the feature's status is right, which for `prototype` rests on work outside this repository.
 
 ## Snapshots and history
 

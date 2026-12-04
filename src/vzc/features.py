@@ -234,6 +234,7 @@ def required_features(
     *,
     failures: Iterable[tuple[str, Bucket]] = (),
     override_applied: bool = False,
+    fingerprint_missing: bool = False,
 ) -> list[Feature] | None:
     """The features one collection requires, in pipeline order.
 
@@ -241,6 +242,8 @@ def required_features(
     cubability result, `failures` the distinct ``(phase, bucket)`` pairs among
     its failed granule attempts (phase is ``"parse"`` or ``"dataset"``), and
     `override_applied` whether a per-collection override was used.
+    `fingerprint_missing` says a granule opened as a Dataset but yielded no
+    fingerprint, so it dropped out of the comparison without a failure row.
 
     Returns ``None`` for a collection skipped before sampling (not array
     data): features do not apply to it. An empty list means the collection
@@ -314,7 +317,17 @@ def required_features(
             )
         )
 
-    if dataset_ok and cube.remedy_tier is None and not cube.differences:
+    if fingerprint_missing:
+        add(
+            Feature(
+                "assess:join-no-fingerprint",
+                FeatureGroup.ASSESS,
+                "Not assessed: a granule opened but its fingerprint could not "
+                "be taken, so it was left out of the comparison",
+                FeatureStatus.NOT_ASSESSED,
+            )
+        )
+    elif dataset_ok and cube.remedy_tier is None and not cube.differences:
         if cube.reason.startswith("ambiguous concat dim"):
             add(
                 Feature(

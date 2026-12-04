@@ -287,6 +287,23 @@ class CubabilityResult:
     remedy_tier: RemedyTier | None = None
     kinds_checked: frozenset[DifferenceKind] = frozenset()
 
+    @property
+    def joins_cleanly(self) -> bool:
+        """True when released tools join the granules and the result is right.
+
+        `FEASIBLE` alone says a combine will not raise. It still holds for
+        collections with silent differences that leave values wrong or
+        undecided (packing, units, a fill value over unwritten chunks). This
+        is the stricter test the headline "cubable" counts use: feasible, and
+        nothing harder than a build option. A result with no tier recorded
+        (from a digest that predates tiers) counts as it did then.
+        """
+        return self.verdict is CubabilityVerdict.FEASIBLE and self.remedy_tier in (
+            None,
+            RemedyTier.NO_DIFFERENCE,
+            RemedyTier.BUILD_OPTION,
+        )
+
 
 # Attributes that say what a variable is. They decide nothing here; they are
 # kept so a person reviewing a units difference can tell what changed.
