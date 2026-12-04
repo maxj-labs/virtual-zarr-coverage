@@ -1019,10 +1019,12 @@ def _feature_state(tmp_state_path, tmp_results_dir):
 
     _seed(
         tmp_state_path,
-        make_collection("C_READY", num_granules=2),
-        make_collection("C_TIME", num_granules=2),
-        make_collection("C_CODEC", num_granules=2),
-        make_collection("C_HDF4", num_granules=1, format_family="HDF4"),
+        make_collection("C_READY", short_name="READY_L3", num_granules=100),
+        make_collection("C_TIME", short_name="TIME_L4", num_granules=1000),
+        make_collection("C_CODEC", short_name="CODEC_L3", num_granules=50),
+        make_collection(
+            "C_HDF4", short_name="OLD_HDF", num_granules=7, format_family="HDF4"
+        ),
         make_collection("C_TEXT", skip_reason="non_array_format"),
     )
     now = datetime.now(timezone.utc)
@@ -1128,19 +1130,25 @@ def test_report_lists_each_feature_with_who_needs_it_and_whom_it_unlocks(
     ]
     assert row[2] == "A codec chain that changes between granules"
     assert row[3] == "prototype"
-    assert row[4] == "1"
-    assert row[5] == "1"
-    assert "C_CODEC" in row[6]
+    assert row[4] == "1"  # collections needing it
+    assert row[5] == "50"  # granules in them
+    assert row[6] == "1"  # only this missing
+    assert row[7] == "50"  # granules that would unlock
+    assert "CODEC_L3" in row[8]
     released = [c.strip() for c in _table_row(text, "Keeping values right").split("|")]
     assert released[3] == "released"
-    assert released[5] == "-"
+    assert released[5] == "1,000"
+    assert released[6] == "-"
+    assert released[7] == "-"
 
 
 def test_report_says_what_each_collection_needs(tmp_state_path, tmp_results_dir):
     text = _feature_report(tmp_state_path, tmp_results_dir)
     section = text[text.index("### By collection") : text.index("## Overview")]
-    assert "A parser for HDF4 files" in _table_row(section, "C_HDF4")
-    assert "nothing" in _table_row(section, "C_READY")
+    assert "A parser for HDF4 files" in _table_row(section, "OLD_HDF")
+    assert "C_HDF4" in _table_row(section, "OLD_HDF")
+    assert "nothing" in _table_row(section, "READY_L3")
+    assert _table_row(section, "TIME_L4").split("|")[3].strip() == "1,000"
     assert "C_TEXT" not in section
 
 
@@ -1148,3 +1156,112 @@ def test_report_without_features_has_no_such_section():
     from vzc.render._markdown import render_report
 
     assert "## What each collection needs" not in render_report([], {}, {}, {}, [], [])
+
+
+def test_readiness_counts_are_also_given_in_granules(tmp_state_path, tmp_results_dir):
+    text = _feature_report(tmp_state_path, tmp_results_dir)
+    assert _table_row(text, "Ready as is").split("|")[3].strip() == "100 (9%)"
+    assert (
+        _table_row(text, "Ready with released settings").split("|")[3].strip()
+        == "1,000 (86%)"
+    )
+    assert _table_row(text, "Blocked on a feature").split("|")[3].strip() == "57 (5%)"
+
+
+def test_verdict_rows_carry_the_name_and_size_of_the_collection(
+    tmp_state_path, tmp_results_dir
+):
+    verdicts, _, _ = _feature_state(tmp_state_path, tmp_results_dir)
+    by_id = {v["concept_id"]: v for v in verdicts}
+    assert by_id["C_TIME"]["short_name"] == "TIME_L4"
+    assert by_id["C_TIME"]["num_granules"] == 1000
+
+
+def test_a_granule_that_opens_without_a_fingerprint_is_flagged(
+    tmp_state_path, tmp_results_dir
+):
+    from vzc.render._aggregate import collection_features, cubability_results
+
+    _seed(tmp_state_path, make_collection("C1", num_granules=2))
+    now = datetime.now(timezone.utc)
+    _write_results(
+        tmp_results_dir / "DAAC=PODAAC" / "part-0000.parquet",
+        [
+            _row("C1", "G1", fingerprint=_make_fp("a", 0, 9), now=now),
+            _row("C1", "G2", fingerprint=None, now=now),
+        ],
+    )
+    verdicts = collection_verdicts(load_state(tmp_state_path), tmp_results_dir)
+    features = collection_features(
+        verdicts, tmp_results_dir, cubability_results(tmp_results_dir, verdicts)
+    )
+    assert [f.key for f in features["C1"]] == ["assess:join-no-fingerprint"]
+
+
+def test_headline_counts_do_not_call_a_silently_wrong_join_cubable():
+    from vzc.pipeline._cubability import CubabilityVerdict, DifferenceKind
+    from vzc.render._aggregate import three_phase_rows
+    from vzc.render._figures import _funnel_tiers, _sankey_edges
+
+    cube_results = {
+        "C_CLEAN": _diff_result(CubabilityVerdict.FEASIBLE),
+        "C_TIME": _diff_result(
+            CubabilityVerdict.FEASIBLE, DifferenceKind.TIME_ENCODING_DIFFERS
+        ),
+        "C_PACKED": _diff_result(
+            CubabilityVerdict.FEASIBLE, DifferenceKind.PACKING_DIFFERS
+        ),
+    }
+    verdicts = [
+        {
+            "concept_id": cid,
+            "daac": "PODAAC",
+            "format_family": "NETCDF4",
+            "skip_reason": None,
+            "processing_level": "3",
+            "parse_verdict": "all_pass",
+            "dataset_verdict": "all_pass",
+            "datatree_verdict": "all_pass",
+            "top_bucket": "",
+        }
+        for cid in cube_results
+    ]
+    assert dict(_funnel_tiers(verdicts, cube_results))["Cubable"] == 2
+    edges = {(a, b): n for a, b, n in _sankey_edges(verdicts, cube_results)}
+    assert edges[("Datasetable", "Cubable")] == 2
+    assert edges[("Datasetable", "Not cubable")] == 1
+    (row,) = three_phase_rows(verdicts, cube_results, "daac")
+    assert row.cubable == (2, 3)
+
+
+def test_a_small_share_of_granules_is_not_rounded_to_zero():
+    from vzc.render._markdown import _render_features
+
+    verdicts = [
+        {"concept_id": "C_SMALL", "short_name": "SMALL", "num_granules": 6},
+        {"concept_id": "C_HUGE", "short_name": "HUGE", "num_granules": 20_000_000},
+    ]
+    text = "\n".join(_render_features({"C_SMALL": [], "C_HUGE": []}, verdicts))
+    assert "(<1%)" not in _table_row(text, "Ready as is")
+    features = {
+        "C_SMALL": [],
+        "C_HUGE": _blocked_features(),
+    }
+    text = "\n".join(_render_features(features, verdicts))
+    assert _table_row(text, "Ready as is").split("|")[3].strip() == "6 (<1%)"
+    assert _table_row(text, "Blocked on a feature").split("|")[3].strip() == (
+        "20,000,000 (>99%)"
+    )
+
+
+def _blocked_features():
+    from vzc.features import Feature, FeatureGroup, FeatureStatus
+
+    return [
+        Feature(
+            "difference:CODECS_DIFFER",
+            FeatureGroup.JOIN,
+            "A codec chain that changes between granules",
+            FeatureStatus.PROTOTYPE,
+        )
+    ]

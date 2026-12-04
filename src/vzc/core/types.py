@@ -35,6 +35,11 @@ class VerdictRow(TypedDict):
     """
 
     concept_id: str
+    # Name and archive size from CMR, for readable and weighted reporting.
+    # Absent on rows from digests written before they were carried.
+    short_name: NotRequired[str | None]
+    version: NotRequired[str | None]
+    num_granules: NotRequired[int | None]
     daac: str | None
     format_family: str | None
     skip_reason: str | None

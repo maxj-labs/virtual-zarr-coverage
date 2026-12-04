@@ -306,3 +306,24 @@ def test_counts_are_ordered_by_group_then_by_how_many_need_them():
         "difference:CHUNK_SHAPE_DIFFERS",
         "difference:UNITS_DIFFER",
     ]
+
+
+def test_a_granule_that_opened_without_a_fingerprint_is_its_own_outcome():
+    """Not the same as a small sample: the survey failed to look."""
+    cube = CubabilityResult(
+        CubabilityVerdict.INCONCLUSIVE, reason="fewer than 2 fingerprints"
+    )
+    (feature,) = required_features(_verdict(), cube, fingerprint_missing=True)
+    assert feature.key == "assess:join-no-fingerprint"
+    assert feature.status is FeatureStatus.NOT_ASSESSED
+    assert "fingerprint" in feature.label
+
+
+def test_a_missing_fingerprint_is_reported_even_when_others_were_compared():
+    features = required_features(
+        _verdict(), _compared(DifferenceKind.CODECS_DIFFER), fingerprint_missing=True
+    )
+    assert _keys(features) == [
+        "difference:CODECS_DIFFER",
+        "assess:join-no-fingerprint",
+    ]

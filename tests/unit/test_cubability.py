@@ -766,3 +766,44 @@ def test_scale_and_missing_value_marker_changes_are_separate_differences():
     assert "missing_value" not in r.differences[0].detail
     assert "scale_factor" not in r.differences[1].detail
     assert all(d.silent for d in r.differences)
+
+
+# --- "Joins cleanly": the number the headlines count -------------------------
+
+
+def test_matching_granules_join_cleanly():
+    assert check_cubability(_pair()).joins_cleanly is True
+
+
+def test_a_build_option_still_joins_cleanly():
+    fps = _pair()
+    fps[0]["coords"]["time"]["decode_attrs"] = {"units": "minutes since 2020-01-01"}
+    fps[1]["coords"]["time"]["decode_attrs"] = {"units": "minutes since 2020-01-02"}
+    assert check_cubability(fps).joins_cleanly is True
+
+
+def test_a_silent_difference_that_leaves_values_in_doubt_does_not_join_cleanly():
+    """FEASIBLE says a combine will not raise, not that its result is right."""
+    fps = _pair()
+    fps[0]["data_vars"]["temp"]["decode_attrs"] = {"scale_factor": "0.01"}
+    fps[1]["data_vars"]["temp"]["decode_attrs"] = {"scale_factor": "0.1"}
+    r = check_cubability(fps)
+    assert r.verdict is CubabilityVerdict.FEASIBLE
+    assert r.joins_cleanly is False
+
+
+def test_a_units_difference_awaiting_review_does_not_join_cleanly():
+    fps = _pair()
+    fps[0]["data_vars"]["temp"]["decode_attrs"] = {"units": "K"}
+    fps[1]["data_vars"]["temp"]["decode_attrs"] = {"units": "degC"}
+    assert check_cubability(fps).joins_cleanly is False
+
+
+def test_incompatible_granules_do_not_join_cleanly():
+    assert check_cubability(_pair(codecs=("Zstd",))).joins_cleanly is False
+
+
+def test_a_feasible_result_recorded_before_tiers_existed_counts_as_before():
+    from vzc.pipeline._cubability import CubabilityResult
+
+    assert CubabilityResult(CubabilityVerdict.FEASIBLE).joins_cleanly is True
