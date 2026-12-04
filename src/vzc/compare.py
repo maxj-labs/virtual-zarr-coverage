@@ -78,7 +78,12 @@ _CRITERIA: tuple[_Criterion, ...] = (
         "H2",
         "chunk shape",
         frozenset({"no"}),
-        frozenset({DifferenceKind.CHUNK_SHAPE_DIFFERS}),
+        frozenset(
+            {
+                DifferenceKind.CHUNK_SHAPE_DIFFERS,
+                DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS,
+            }
+        ),
     ),
     _Criterion(
         "concat_ok",
@@ -128,6 +133,7 @@ _CRITERIA: tuple[_Criterion, ...] = (
             {
                 DifferenceKind.TIME_ENCODING_DIFFERS,
                 DifferenceKind.PACKING_DIFFERS,
+                DifferenceKind.MISSING_VALUE_MARKER_DIFFERS,
                 DifferenceKind.UNITS_DIFFER,
             }
         ),

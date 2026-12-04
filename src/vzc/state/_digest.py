@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
 
+from vzc.features import Feature, FeatureGroup, FeatureStatus
 from vzc.pipeline._readcheck import ReadCheckSummary
 from vzc.pipeline._cubability import (
     CubabilityResult,
@@ -43,6 +44,7 @@ def dump_summary(
     other_datatree_errors: list[tuple[int, str, str]],
     skipped_by_format: list[tuple[str, str, int, list[str]]] | None = None,
     read_checks: dict[str, ReadCheckSummary] | None = None,
+    features: dict[str, list[Feature]] | None = None,
     survey_tool_version: str,
     virtualizarr_version: str | None = None,
     zarr_version: str | None = None,
@@ -104,6 +106,18 @@ def dump_summary(
         "other_datatree_errors": [list(e) for e in other_datatree_errors],
         "skipped_by_format": [list(e) for e in (skipped_by_format or [])],
         "read_checks": {cid: asdict(c) for cid, c in (read_checks or {}).items()},
+        "features": {
+            cid: [
+                {
+                    "key": f.key,
+                    "group": f.group.name,
+                    "label": f.label,
+                    "status": f.status.value,
+                }
+                for f in required
+            ]
+            for cid, required in (features or {}).items()
+        },
     }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +148,7 @@ class LoadedSummary:
     description: str | None = None
     locked_sample_sha256: str | None = None
     read_checks: dict[str, ReadCheckSummary] = field(default_factory=dict)
+    features: dict[str, list[Feature]] = field(default_factory=dict)
 
 
 def load_summary(path: Path | str) -> LoadedSummary:
@@ -184,6 +199,18 @@ def load_summary(path: Path | str) -> LoadedSummary:
         dataset_taxonomy=dataset_tax,
         datatree_taxonomy=datatree_tax,
         cubability_results=cube_results,
+        features={
+            cid: [
+                Feature(
+                    f["key"],
+                    FeatureGroup[f["group"]],
+                    f["label"],
+                    FeatureStatus(f["status"]),
+                )
+                for f in required
+            ]
+            for cid, required in data.get("features", {}).items()
+        },
         read_checks={
             cid: ReadCheckSummary(**c) for cid, c in data.get("read_checks", {}).items()
         },

@@ -791,15 +791,6 @@ def _table_row(text: str, first_cell: str) -> str:
     return rows[0]
 
 
-def test_report_counts_compared_collections_by_remedy_tier():
-    text = _difference_report()
-    assert "### What it would take to join the granules" in text
-    assert _table_row(text, "NO_DIFFERENCE").split("|")[2].strip() == "1"
-    assert _table_row(text, "BUILD_OPTION").split("|")[2].strip() == "1"
-    assert _table_row(text, "PROTOTYPE").split("|")[2].strip() == "1"
-    assert _table_row(text, "NO_KNOWN_ROUTE").split("|")[2].strip() == "0"
-
-
 def test_report_lists_each_difference_kind_with_its_collections():
     text = _difference_report()
     row = _table_row(text, "TIME_ENCODING_DIFFERS")
@@ -1013,10 +1004,147 @@ def test_units_review_row_shows_names_and_whether_packing_moved():
     assert "same scale_factor" in row
 
 
-def test_report_counts_collections_needing_review():
-    text = _units_report()
-    assert _table_row(text, "NEEDS_REVIEW").split("|")[2].strip() == "1"
-
-
 def test_report_has_no_units_section_without_units_differences():
     assert "### Units differences for review" not in _difference_report()
+
+
+# --- What each collection needs ---------------------------------------------
+
+
+def _feature_state(tmp_state_path, tmp_results_dir):
+    """Five collections: ready, time units, codec change, no parser, skipped."""
+    import json
+
+    from vzc.render._aggregate import collection_features, cubability_results
+
+    _seed(
+        tmp_state_path,
+        make_collection("C_READY", num_granules=2),
+        make_collection("C_TIME", num_granules=2),
+        make_collection("C_CODEC", num_granules=2),
+        make_collection("C_HDF4", num_granules=1, format_family="HDF4"),
+        make_collection("C_TEXT", skip_reason="non_array_format"),
+    )
+    now = datetime.now(timezone.utc)
+
+    def fp(time_hash, lo, hi, **changes):
+        d = json.loads(_make_fp(time_hash, lo, hi))
+        for entry in [*d["data_vars"].values(), *d["coords"].values()]:
+            entry["decode_attrs"] = {}
+        d["coords"]["time"]["decode_attrs"] = {
+            "units": changes.get("units", "days since 2000-01-01")
+        }
+        if "codecs" in changes:
+            d["data_vars"]["temp"]["codecs"] = changes["codecs"]
+        return json.dumps(d)
+
+    _write_results(
+        tmp_results_dir / "DAAC=PODAAC" / "part-0000.parquet",
+        [
+            _row("C_READY", "G1", fingerprint=fp("a", 0, 9), now=now),
+            _row("C_READY", "G2", fingerprint=fp("b", 10, 19), now=now),
+            _row("C_TIME", "G1", fingerprint=fp("a", 0, 9), now=now),
+            _row(
+                "C_TIME",
+                "G2",
+                fingerprint=fp("b", 10, 19, units="days since 2001-01-01"),
+                now=now,
+            ),
+            _row("C_CODEC", "G1", fingerprint=fp("a", 0, 9), now=now),
+            _row(
+                "C_CODEC", "G2", fingerprint=fp("b", 10, 19, codecs=["Zstd"]), now=now
+            ),
+            _row(
+                "C_HDF4",
+                "G1",
+                parse_success=False,
+                dataset_success=None,
+                parse_error_type="NoParserAvailable",
+                parse_error_message="No VirtualiZarr parser registered for HDF4",
+                now=now,
+            ),
+        ],
+    )
+    state = load_state(tmp_state_path)
+    verdicts = collection_verdicts(state, tmp_results_dir)
+    cube = cubability_results(tmp_results_dir, verdicts)
+    return verdicts, cube, collection_features(verdicts, tmp_results_dir, cube)
+
+
+def test_features_are_worked_out_for_every_array_collection(
+    tmp_state_path, tmp_results_dir
+):
+    _, _, features = _feature_state(tmp_state_path, tmp_results_dir)
+
+    assert set(features) == {"C_READY", "C_TIME", "C_CODEC", "C_HDF4"}
+    assert features["C_READY"] == []
+    assert [f.key for f in features["C_TIME"]] == ["difference:TIME_ENCODING_DIFFERS"]
+    assert [f.key for f in features["C_CODEC"]] == ["difference:CODECS_DIFFER"]
+    assert [f.key for f in features["C_HDF4"]] == ["parse:NO_PARSER:HDF4"]
+
+
+def test_an_applied_override_shows_up_as_a_feature(tmp_state_path, tmp_results_dir):
+    from vzc.render._aggregate import collection_features, cubability_results
+
+    _seed(tmp_state_path, make_collection("C1", num_granules=1))
+    row = _row("C1", "G1", now=datetime.now(timezone.utc))
+    row["override_applied"] = True
+    _write_results(tmp_results_dir / "DAAC=PODAAC" / "part-0000.parquet", [row])
+    verdicts = collection_verdicts(load_state(tmp_state_path), tmp_results_dir)
+    features = collection_features(
+        verdicts, tmp_results_dir, cubability_results(tmp_results_dir, verdicts)
+    )
+    assert "build:override" in [f.key for f in features["C1"]]
+
+
+def _feature_report(tmp_state_path, tmp_results_dir) -> str:
+    from vzc.render._markdown import render_report
+
+    verdicts, cube, features = _feature_state(tmp_state_path, tmp_results_dir)
+    return render_report(verdicts, {}, {}, cube, [], [], features=features)
+
+
+def test_report_leads_with_what_each_collection_needs(tmp_state_path, tmp_results_dir):
+    text = _feature_report(tmp_state_path, tmp_results_dir)
+    assert text.index("## What each collection needs") < text.index("## Overview")
+
+
+def test_report_counts_collections_by_readiness(tmp_state_path, tmp_results_dir):
+    text = _feature_report(tmp_state_path, tmp_results_dir)
+    assert _table_row(text, "Ready as is").split("|")[2].strip() == "1"
+    assert _table_row(text, "Ready with released settings").split("|")[2].strip() == "1"
+    assert _table_row(text, "Blocked on a feature").split("|")[2].strip() == "2"
+    assert _table_row(text, "Needs a review").split("|")[2].strip() == "0"
+    assert "4 array-like collections" in text
+
+
+def test_report_lists_each_feature_with_who_needs_it_and_whom_it_unlocks(
+    tmp_state_path, tmp_results_dir
+):
+    text = _feature_report(tmp_state_path, tmp_results_dir)
+    row = [
+        c.strip()
+        for c in _table_row(text, "Joining granules into one array").split("|")
+    ]
+    assert row[2] == "A codec chain that changes between granules"
+    assert row[3] == "prototype"
+    assert row[4] == "1"
+    assert row[5] == "1"
+    assert "C_CODEC" in row[6]
+    released = [c.strip() for c in _table_row(text, "Keeping values right").split("|")]
+    assert released[3] == "released"
+    assert released[5] == "-"
+
+
+def test_report_says_what_each_collection_needs(tmp_state_path, tmp_results_dir):
+    text = _feature_report(tmp_state_path, tmp_results_dir)
+    section = text[text.index("### By collection") : text.index("## Overview")]
+    assert "A parser for HDF4 files" in _table_row(section, "C_HDF4")
+    assert "nothing" in _table_row(section, "C_READY")
+    assert "C_TEXT" not in section
+
+
+def test_report_without_features_has_no_such_section():
+    from vzc.render._markdown import render_report
+
+    assert "## What each collection needs" not in render_report([], {}, {}, {}, [], [])
