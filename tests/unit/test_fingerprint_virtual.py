@@ -310,3 +310,19 @@ def test_codec_parameters_are_part_of_the_fingerprint(tmp_path: Path):
         high["data_vars"]["temp"]["codec_config"]
         == again["data_vars"]["temp"]["codec_config"]
     )
+
+
+def test_descriptive_attributes_are_recorded_for_review(tmp_path: Path):
+    import h5py
+
+    path = _write_granule(tmp_path / "a.nc")
+    with h5py.File(path, "a") as f:
+        f["temp"].attrs["long_name"] = "air temperature"
+        f["temp"].attrs["standard_name"] = "air_temperature"
+        f["temp"].attrs["valid_min"] = np.float32(150.0)
+
+    described = _fingerprint(path)["data_vars"]["temp"]["descriptive_attrs"]
+
+    assert described["long_name"] == "air temperature"
+    assert described["standard_name"] == "air_temperature"
+    assert described["valid_min"] == "150.0"

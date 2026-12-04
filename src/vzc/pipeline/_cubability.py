@@ -60,6 +60,9 @@ class RemedyTier(StrEnum):
     - `NO_DIFFERENCE`: the sampled granules agree on everything compared.
     - `BUILD_OPTION`: released tools produce a correct store if it is built a
       particular way (load a coordinate, keep only the shared variables).
+    - `NEEDS_REVIEW`: whether the difference matters is a question about the
+      data, not the tools, and someone who knows the product has to answer
+      it. The evidence to do so is stored with the difference.
     - `PROTOTYPE`: the granules have been joined only with codecs and store
       features that are not in released Zarr, VirtualiZarr or Icechunk.
     - `NO_KNOWN_ROUTE`: no way to present the granules as one array without
@@ -68,6 +71,7 @@ class RemedyTier(StrEnum):
 
     NO_DIFFERENCE = "NO_DIFFERENCE"
     BUILD_OPTION = "BUILD_OPTION"
+    NEEDS_REVIEW = "NEEDS_REVIEW"
     PROTOTYPE = "PROTOTYPE"
     NO_KNOWN_ROUTE = "NO_KNOWN_ROUTE"
 
@@ -106,7 +110,7 @@ _KIND_INFO: dict[DifferenceKind, tuple[RemedyTier, bool]] = {
     DifferenceKind.CODECS_DIFFER: (RemedyTier.PROTOTYPE, False),
     DifferenceKind.CODEC_PARAMETERS_DIFFER: (RemedyTier.PROTOTYPE, False),
     DifferenceKind.TIME_ENCODING_DIFFERS: (RemedyTier.BUILD_OPTION, True),
-    DifferenceKind.UNITS_DIFFER: (RemedyTier.NO_KNOWN_ROUTE, True),
+    DifferenceKind.UNITS_DIFFER: (RemedyTier.NEEDS_REVIEW, True),
     DifferenceKind.PACKING_DIFFERS: (RemedyTier.PROTOTYPE, True),
     DifferenceKind.FILL_VALUE_DIFFERS: (RemedyTier.BUILD_OPTION, True),
     DifferenceKind.UNWRITTEN_CHUNK_FILL_DIFFERS: (RemedyTier.PROTOTYPE, True),
@@ -149,8 +153,11 @@ DIFFERENCE_REMEDIES: dict[DifferenceKind, str] = {
         "granule is decoded with the first granule's."
     ),
     DifferenceKind.UNITS_DIFFER: (
-        "The stored numbers mean different things in different granules; "
-        "one array would mislabel some of them."
+        "One array carries one units string, so some granules would be "
+        "mislabelled. Whether that is a relabelling of the same quantity or "
+        "a real change in the numbers is for someone who knows the product "
+        "to say; the units, names, valid ranges and packing of each side "
+        "are recorded for that."
     ),
     DifferenceKind.PACKING_DIFFERS: (
         "One array applies one scale, offset and fill value to every chunk; "
@@ -206,12 +213,15 @@ class Difference:
     """One way the sampled granules of a collection disagree.
 
     `subject` is the variable, coordinate or dimension concerned; `detail` is
-    the evidence in words.
+    the evidence in words. `evidence` holds the same in structured form for
+    kinds a person has to judge (currently `UNITS_DIFFER`): JSON-ready, so it
+    travels in the summary digest.
     """
 
     kind: DifferenceKind
     subject: str
     detail: str
+    evidence: dict[str, Any] | None = field(default=None, hash=False)
 
     @property
     def tier(self) -> RemedyTier:
@@ -263,6 +273,16 @@ class CubabilityResult:
     remedy_tier: RemedyTier | None = None
     kinds_checked: frozenset[DifferenceKind] = frozenset()
 
+
+# Attributes that say what a variable is. They decide nothing here; they are
+# kept so a person reviewing a units difference can tell what changed.
+_DESCRIPTIVE_ATTRS = (
+    "long_name",
+    "standard_name",
+    "valid_min",
+    "valid_max",
+    "valid_range",
+)
 
 # Attributes a CF decoder reads. A difference in any of them changes the
 # values a reader gets from the same stored bytes.
@@ -411,6 +431,17 @@ def extract_fingerprint(ds: xr.Dataset) -> Fingerprint:
                     out[key] = str(merged[key])
         return out
 
+    def _descriptive_attrs(var: Any) -> dict[str, str]:
+        attrs = getattr(var, "attrs", {}) or {}
+        out: dict[str, str] = {}
+        for key in _DESCRIPTIVE_ATTRS:
+            if attrs.get(key) is not None:
+                try:
+                    out[key] = _scalar_str(attrs[key])
+                except Exception:
+                    out[key] = str(attrs[key])
+        return out
+
     data_vars: dict[str, VarInfo] = {}
     for name, var in ds.data_vars.items():
         data_vars[str(name)] = VarInfo(
@@ -421,6 +452,7 @@ def extract_fingerprint(ds: xr.Dataset) -> Fingerprint:
             codecs=_codecs(var),
             decode_attrs=_decode_attrs(var),
             storage_fill_value=_storage_fill_value(var),
+            descriptive_attrs=_descriptive_attrs(var),
         )
         codec_config = _codec_config(var)
         if codec_config is not None:
@@ -455,6 +487,7 @@ def extract_fingerprint(ds: xr.Dataset) -> Fingerprint:
             min=mn,
             max=mx,
             decode_attrs=_decode_attrs(var),
+            descriptive_attrs=_descriptive_attrs(var),
         )
 
     return Fingerprint(
@@ -538,8 +571,63 @@ def _attributes_recorded(fps: list[Fingerprint], key: str) -> bool:
     return bool(entries) and all(key in e for e in entries)
 
 
+def _units_evidence(
+    name: str, entries: list[Any], labels: list[str] | None, role: str
+) -> dict[str, Any]:
+    """What a reviewer needs to judge a units difference, one side per string.
+
+    Each side lists the granules stating that units string and the distinct
+    values, among those granules, of the attributes that say what the variable
+    is (names, valid range) and how its numbers are stored (dtype, scale,
+    offset). `spelling_only` is a fact, not a judgment: the strings are equal
+    once case and everything but letters and digits are ignored.
+    """
+    names = labels or [f"granule {k + 1}" for k in range(len(entries))]
+    by_units: dict[str, list[int]] = {}
+    for k, entry in enumerate(entries):
+        units = entry["decode_attrs"].get("units")
+        if units:
+            by_units.setdefault(units, []).append(k)
+
+    def distinct(indices: list[int], get: Any) -> list[str]:
+        seen: list[str] = []
+        for k in indices:
+            value = get(entries[k])
+            if value is not None and value not in seen:
+                seen.append(value)
+        return seen
+
+    sides = []
+    for units, indices in by_units.items():
+        side: dict[str, Any] = {
+            "units": units,
+            "granules": [names[k] for k in indices],
+            "dtype": distinct(indices, lambda e: e.get("dtype")),
+        }
+        for key in ("scale_factor", "add_offset"):
+            side[key] = distinct(indices, lambda e, key=key: e["decode_attrs"].get(key))
+        for key in _DESCRIPTIVE_ATTRS:
+            side[key] = distinct(
+                indices, lambda e, key=key: e.get("descriptive_attrs", {}).get(key)
+            )
+        sides.append(side)
+
+    def bare(units: str) -> str:
+        return "".join(c for c in units.lower() if c.isalnum())
+
+    return {
+        "variable": name,
+        "role": role,
+        "spelling_only": len({bare(u) for u in by_units}) == 1,
+        "sides": sides,
+    }
+
+
 def _attribute_differences(
-    name: str, entries: list[Any], labels: list[str] | None = None
+    name: str,
+    entries: list[Any],
+    labels: list[str] | None = None,
+    role: str = "data variable",
 ) -> list[Difference]:
     """Differences in what a decoder would do with one variable's bytes.
 
@@ -579,6 +667,7 @@ def _attribute_differences(
                     name,
                     f"{name} has different units: {sorted(str(u) for u in units)}"
                     + _sides([a.get("units") for a in attrs], labels),
+                    _units_evidence(name, entries, labels, role),
                 )
             )
 
@@ -702,7 +791,9 @@ def _coord_attribute_differences(
     shared = _in_every([set(fp["coords"]) for fp in fps])
     for name in sorted(shared):
         out.extend(
-            _attribute_differences(name, [fp["coords"][name] for fp in fps], labels)
+            _attribute_differences(
+                name, [fp["coords"][name] for fp in fps], labels, role="coordinate"
+            )
         )
     return out
 
