@@ -1244,3 +1244,60 @@ def test_geotiff_is_read_at_full_resolution_by_default():
 def test_an_override_can_choose_another_image_in_a_geotiff():
     assert dispatch_parser(FormatFamily.GEOTIFF, kwargs={"ifd": 2})._ifd == 2
     assert dispatch_parser(FormatFamily.GEOTIFF, kwargs={"ifd": None})._ifd is None
+
+
+# --- Archived objects are not read --------------------------------------------
+
+
+class _DirectCache:
+    """A direct-mode cache double that has credentials to offer."""
+
+    def get_store(self, *, provider, url, credentials_endpoint=None):
+        return object()
+
+    def fsspec_s3_options(self, provider, credentials_endpoint=None, url=None):
+        return {"key": "k", "secret": "s", "token": "t"}
+
+
+def _attempt_through_cache(monkeypatch, archive_status):
+    from vzc.pipeline._attempt import GranuleInfo, SingleGranuleAttempt
+
+    read = {"n": 0}
+
+    def fake_attempt_one(**kwargs):
+        read["n"] += 1
+        return "attempted"
+
+    monkeypatch.setattr("vzc.pipeline._attempt.attempt_one", fake_attempt_one)
+    monkeypatch.setattr(
+        "vzc.pipeline._attempt.s3_archive_status", lambda url, options: archive_status
+    )
+    result = SingleGranuleAttempt(
+        granule=GranuleInfo(
+            url="s3://bucket/a.nc",
+            family=FormatFamily.NETCDF4,
+            collection_concept_id="C1",
+            granule_concept_id="G1",
+            daac="D",
+            provider="P",
+        ),
+        cache=_DirectCache(),
+    ).run()
+    return result, read["n"]
+
+
+def test_a_granule_in_an_archive_tier_is_recorded_and_not_read(monkeypatch):
+    result, reads = _attempt_through_cache(monkeypatch, "DEEP_ARCHIVE_ACCESS")
+    assert reads == 0
+    assert result.parse_success is False
+    assert result.parse_error_type == "ArchivedObject"
+    assert "DEEP_ARCHIVE_ACCESS" in result.parse_error_message
+    assert result.collection_concept_id == "C1"
+    assert result.granule_concept_id == "G1"
+    assert result.format_family == "NetCDF4"
+
+
+def test_a_granule_not_in_an_archive_tier_is_read_as_usual(monkeypatch):
+    result, reads = _attempt_through_cache(monkeypatch, None)
+    assert reads == 1
+    assert result == "attempted"

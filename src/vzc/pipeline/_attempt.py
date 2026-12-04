@@ -33,7 +33,12 @@ from vzc.pipeline._overrides import (
     apply_to_dataset_call,
     apply_to_datatree_call,
 )
-from vzc.pipeline._stores import AuthUnavailable, ReadOnlyCacheStore, StoreCache
+from vzc.pipeline._stores import (
+    AuthUnavailable,
+    ReadOnlyCacheStore,
+    StoreCache,
+    s3_archive_status,
+)
 from vzc.state._io import SurveyState
 
 _LOG = logging.getLogger(__name__)
@@ -274,21 +279,48 @@ class SingleGranuleAttempt:
                     attempted_at=datetime.now(timezone.utc),
                 )
 
+        # S3 credentials in the form fsspec and botocore take: for the archive
+        # check below, and for parsers that open files with fsspec. None
+        # outside direct mode, and for cache doubles that predate this.
         fsspec_storage_options: dict[str, str] | None = None
-        if (
-            self.granule.family in FSSPEC_FAMILIES
-            and self.cache is not None
-            and self.granule.provider
-        ):
-            fsspec_storage_options = self.cache.fsspec_s3_options(
-                self.granule.provider,
-                url=self.granule.url,
-                **(
-                    {"credentials_endpoint": self.granule.s3_credentials_endpoint}
-                    if self.granule.s3_credentials_endpoint
-                    else {}
+        offers_credentials = getattr(self.cache, "fsspec_s3_options", None)
+        if offers_credentials is not None and self.granule.provider:
+            try:
+                fsspec_storage_options = offers_credentials(
+                    self.granule.provider,
+                    url=self.granule.url,
+                    **(
+                        {"credentials_endpoint": self.granule.s3_credentials_endpoint}
+                        if self.granule.s3_credentials_endpoint
+                        else {}
+                    ),
+                )
+            except Exception:
+                # A parser that needs them cannot go on without them. For
+                # the rest they only serve the archive check, which is
+                # best-effort; the store already has what it needs to read.
+                if self.granule.family in FSSPEC_FAMILIES:
+                    raise
+
+        # An object in an S3 archive tier cannot be read until it is restored.
+        # Ask with a HEAD request first, which does not count as access, and
+        # record the granule as unread instead of failing on it.
+        archived = s3_archive_status(self.granule.url, fsspec_storage_options)
+        if archived:
+            return AttemptResult(
+                collection_concept_id=self.granule.collection_concept_id,
+                granule_concept_id=self.granule.granule_concept_id,
+                daac=self.granule.daac,
+                format_family=self.granule.family.value,
+                parse_error_type="ArchivedObject",
+                parse_error_message=(
+                    f"object is in the {archived} tier of S3 Intelligent-Tiering "
+                    "and has to be restored before it can be read"
                 ),
+                attempted_at=datetime.now(timezone.utc),
             )
+        if self.granule.family not in FSSPEC_FAMILIES:
+            fsspec_storage_options = None
 
         read_check_path: Path | None = None
         if self.read_check and isinstance(store, ReadOnlyCacheStore):

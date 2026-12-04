@@ -214,6 +214,10 @@ _NOT_ASSESSED_LABELS: dict[Bucket, str] = {
     Bucket.SAMPLE_INVALID: "Not assessed: the sampled granule had no usable link",
     Bucket.AUTH_UNAVAILABLE: "Not assessed: no credentials for the provider",
     Bucket.NOT_PREFETCHED: "Not assessed: the granule was not in the cache",
+    Bucket.ARCHIVED: (
+        "Not assessed: the granule is in an S3 archive tier and has to be "
+        "restored before it can be read"
+    ),
 }
 
 _PHASE_GROUP = {"parse": FeatureGroup.READ, "dataset": FeatureGroup.OPEN}
