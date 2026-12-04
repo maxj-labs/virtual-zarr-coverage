@@ -48,6 +48,8 @@ Terms used throughout this site, the report, and the design docs. Headings are a
 
 **Difference.** One way a collection's sampled granules disagree (a codec change, per-granule time units, a chunk-shape change). Phase 5 lists every difference it finds. A *silent* difference does not stop a combine, so the cubability verdict alone does not show it.
 
+**Read check.** Optional step of `attempt` (`--read-check`, with `--access external`): read every variable of a granule through the virtual store and compare it with the cached file. The only part of the survey that fetches chunk data.
+
 **Remedy tier.** What it would take to read granules that differ as one array: `NO_DIFFERENCE`, `BUILD_OPTION` (released tools, built a particular way), `PROTOTYPE` (only with unreleased codecs or store features), `NO_KNOWN_ROUTE`. A collection's tier is that of its hardest difference. See [Differences and remedy tiers](design/architecture.md#differences-and-remedy-tiers).
 
 **Fingerprint.** A small JSON blob describing the structural shape of a virtual dataset (dims, dtypes, coordinate spans). Phase 5 compares fingerprints across granules of a collection.
