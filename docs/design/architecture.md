@@ -416,8 +416,9 @@ Two modes are supported end-to-end. `--access` plumbs through `sample` (which UR
 
 - Granule URLs are S3 (`s3://bucket/key`), from `DataGranule.data_links(access="direct")`.
 - Requires AWS compute in `us-west-2` (NASA S3 direct access is region-locked).
-- Store: `obstore.store.S3Store`, one per `(provider, bucket)` pair.
-- Credentials are minted per provider via `earthaccess.get_s3_credentials(provider=...)` and cached with a 50-minute TTL (EDL expires them at 60 minutes). On TTL expiry, all cached stores for the provider are invalidated before a new credential is minted.
+- Store: `obstore.store.S3Store`, one per credentials source and bucket.
+- Credentials are minted from the collection's own S3 credentials endpoint, which `discover` reads from CMR (`DirectDistributionInformation.S3CredentialsAPIEndpoint`) and keeps on the collection row. That endpoint is per collection, not per provider: POCLOUD's 50 SWOT collections, ASF's Sentinel-1 and NISAR collections and some OB_CLOUD collections sit behind endpoints other than their provider's default, and credentials from the default are refused there with a 403. When a collection has no endpoint in CMR, credentials come from the provider's default via `earthaccess.get_s3_credentials(provider=...)`. Either way they are cached with a 50-minute TTL (EDL expires them at 60 minutes), and on expiry the cached stores for that source are invalidated before a new credential is minted.
+- The script `investigate` generates still asks for credentials by provider, so for those collections it needs the endpoint put in by hand.
 - **Forbidden abort:** if five consecutive attempts in direct mode classify as `Bucket.FORBIDDEN` (403 / AccessDenied), the run aborts with a message suggesting `--access external` and reminding the user that sampled URLs differ between modes and must be regenerated. This catches the common "running outside us-west-2" footgun fast.
 
 ### `external`

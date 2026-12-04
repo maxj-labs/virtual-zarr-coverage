@@ -205,3 +205,88 @@ def test_make_https_store_returns_live_http_store(monkeypatch):
     assert captured["client_options"] == {
         "default_headers": {"Authorization": "Bearer BEARER_XYZ"}
     }
+
+
+# --- Credentials by endpoint -------------------------------------------------
+#
+# A CMR provider can hold collections in buckets behind different credential
+# endpoints (POCLOUD's SWOT collections, ASF's Sentinel-1 and NISAR ones).
+# Credentials minted for the provider's default endpoint are refused there.
+
+
+def _record_credential_requests(monkeypatch):
+    requests: list[tuple[str | None, str | None]] = []
+
+    def fake_fetch(provider, endpoint):
+        requests.append((provider, endpoint))
+        return {
+            "accessKeyId": f"AK-{endpoint or provider}",
+            "secretAccessKey": "SK",
+            "sessionToken": "TK",
+        }
+
+    monkeypatch.setattr("vzc.pipeline._stores._fetch_s3_credentials", fake_fetch)
+    monkeypatch.setattr("vzc.pipeline._stores.earthaccess.login", lambda **_: None)
+    monkeypatch.setattr(
+        "vzc.pipeline._stores._build_s3_store",
+        lambda creds, bucket: (creds["accessKeyId"], bucket),
+    )
+    return requests
+
+
+SWOT = "https://archive.swot.podaac.earthdata.nasa.gov/s3credentials"
+PODAAC = "https://archive.podaac.earthdata.nasa.gov/s3credentials"
+
+
+def test_credentials_are_requested_from_the_collections_own_endpoint(monkeypatch):
+    requests = _record_credential_requests(monkeypatch)
+    cache = DAACStoreCache()
+
+    store = cache.get_store(
+        provider="POCLOUD", bucket="podaac-swot", credentials_endpoint=SWOT
+    )
+
+    assert requests == [("POCLOUD", SWOT)]
+    assert store == (f"AK-{SWOT}", "podaac-swot")
+
+
+def test_two_endpoints_under_one_provider_get_separate_credentials(monkeypatch):
+    requests = _record_credential_requests(monkeypatch)
+    cache = DAACStoreCache()
+
+    swot = cache.get_store(
+        provider="POCLOUD", bucket="podaac-swot", credentials_endpoint=SWOT
+    )
+    other = cache.get_store(
+        provider="POCLOUD", bucket="podaac-ops", credentials_endpoint=PODAAC
+    )
+    again = cache.get_store(
+        provider="POCLOUD", bucket="podaac-swot", credentials_endpoint=SWOT
+    )
+
+    assert requests == [("POCLOUD", SWOT), ("POCLOUD", PODAAC)]
+    assert swot[0] != other[0]
+    assert again == swot
+
+
+def test_without_an_endpoint_credentials_come_from_the_provider(monkeypatch):
+    requests = _record_credential_requests(monkeypatch)
+
+    DAACStoreCache().get_store(provider="GES_DISC", bucket="gesdisc")
+
+    assert requests == [("GES_DISC", None)]
+
+
+def test_store_cache_passes_the_endpoint_through(monkeypatch):
+    from vzc.pipeline._stores import StoreCache
+
+    requests = _record_credential_requests(monkeypatch)
+    cache = StoreCache(access="direct")
+
+    cache.get_store(
+        provider="POCLOUD", url="s3://podaac-swot/a.nc", credentials_endpoint=SWOT
+    )
+    options = cache.fsspec_s3_options("POCLOUD", credentials_endpoint=SWOT)
+
+    assert requests == [("POCLOUD", SWOT)]
+    assert options["key"] == f"AK-{SWOT}"

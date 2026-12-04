@@ -339,13 +339,19 @@ class _Creds(NamedTuple):
 
 @dataclass
 class DAACStoreCache:
-    """Caches EDL-minted S3 credentials per CMR provider and builds per-bucket
-    obstore S3Stores lazily.
+    """Caches EDL-minted S3 credentials and builds per-bucket obstore S3Stores
+    lazily.
 
-    Credentials are cached per provider with a TTL (defaults to 50 minutes,
-    below earthaccess's 1-hour expiry). A distinct S3Store is constructed for
-    each distinct bucket the caller asks for, sharing the underlying
-    credentials.
+    Credentials are requested from a collection's own S3 credentials endpoint
+    when the caller knows it, and from the provider's default endpoint
+    otherwise. One CMR provider can hold collections behind several endpoints
+    (POCLOUD's SWOT collections, ASF's Sentinel-1 and NISAR ones), and
+    credentials from the provider's default are refused there with a 403.
+
+    Credentials are cached per endpoint (or provider) with a TTL (defaults to
+    50 minutes, below earthaccess's 1-hour expiry). A distinct S3Store is
+    constructed for each distinct bucket the caller asks for, sharing the
+    underlying credentials.
     """
 
     ttl: timedelta = timedelta(minutes=50)
@@ -358,32 +364,55 @@ class DAACStoreCache:
             earthaccess.login(strategy="netrc")
             self._logged_in = True
 
-    def _get_creds(self, provider: str) -> dict[str, str]:
+    def _get_creds(
+        self, provider: str, credentials_endpoint: str | None = None
+    ) -> dict[str, str]:
+        source = credentials_endpoint or provider
         now = datetime.now(timezone.utc)
-        entry = self._creds.get(provider)
+        entry = self._creds.get(source)
         if entry and now - entry.minted_at < self.ttl:
             return entry.creds
         self._login()
-        fresh = earthaccess.get_s3_credentials(provider=provider)
+        fresh = _fetch_s3_credentials(provider, credentials_endpoint)
         if not fresh or "accessKeyId" not in fresh:
             raise AuthUnavailable(
                 f"earthaccess returned no S3 credentials for provider {provider!r}"
+                + (f" from {credentials_endpoint}" if credentials_endpoint else "")
             )
-        self._creds[provider] = _Creds(creds=fresh, minted_at=now)
-        # Invalidate any cached stores for this provider since they hold stale creds.
-        self._stores = {k: v for k, v in self._stores.items() if k[0] != provider}
+        self._creds[source] = _Creds(creds=fresh, minted_at=now)
+        # Invalidate any cached stores for this source since they hold stale creds.
+        self._stores = {k: v for k, v in self._stores.items() if k[0] != source}
         return fresh
 
-    def get_store(self, *, provider: str, bucket: str) -> "S3Store":
-        """Return an obstore S3Store for ``(provider, bucket)``, building it on demand."""
-        creds = self._get_creds(provider)
-        key = (provider, bucket)
+    def get_store(
+        self,
+        *,
+        provider: str,
+        bucket: str,
+        credentials_endpoint: str | None = None,
+    ) -> "S3Store":
+        """Return an obstore S3Store for *bucket*, building it on demand."""
+        creds = self._get_creds(provider, credentials_endpoint)
+        key = (credentials_endpoint or provider, bucket)
         store = self._stores.get(key)
         if store is not None:
             return store
         store = _build_s3_store(creds, bucket)
         self._stores[key] = store
         return store
+
+
+def _fetch_s3_credentials(
+    provider: str, credentials_endpoint: str | None
+) -> dict[str, str]:
+    """Ask Earthdata for temporary S3 credentials.
+
+    With an endpoint, the request goes to it directly; otherwise earthaccess
+    looks up the provider's default endpoint.
+    """
+    if credentials_endpoint:
+        return earthaccess.__auth__.get_s3_credentials(endpoint=credentials_endpoint)
+    return earthaccess.get_s3_credentials(provider=provider)
 
 
 def _build_s3_store(creds: dict[str, str], bucket: str) -> "S3Store":
@@ -453,7 +482,9 @@ class StoreCache:
     _s3: DAACStoreCache = field(default_factory=DAACStoreCache)
     _ro: dict[str, ReadOnlyCacheStore] = field(default_factory=dict)
 
-    def fsspec_s3_options(self, provider: str) -> dict[str, str] | None:
+    def fsspec_s3_options(
+        self, provider: str, credentials_endpoint: str | None = None
+    ) -> dict[str, str] | None:
         """S3 credentials for *provider* in the form fsspec (s3fs) takes.
 
         Some parsers open the file with fsspec instead of reading through the
@@ -463,15 +494,25 @@ class StoreCache:
         """
         if self.access != "direct":
             return None
-        creds = self._s3._get_creds(provider)
+        creds = self._s3._get_creds(provider, credentials_endpoint)
         return {
             "key": creds["accessKeyId"],
             "secret": creds["secretAccessKey"],
             "token": creds["sessionToken"],
         }
 
-    def get_store(self, *, provider: str, url: str) -> "S3Store | ReadableStore":
-        """Return a store capable of reading *url* for the given CMR *provider*."""
+    def get_store(
+        self,
+        *,
+        provider: str,
+        url: str,
+        credentials_endpoint: str | None = None,
+    ) -> "S3Store | ReadableStore":
+        """Return a store capable of reading *url* for the given CMR *provider*.
+
+        `credentials_endpoint` is the collection's S3 credentials endpoint,
+        used in direct mode in place of the provider's default.
+        """
         parsed = urlparse(url)
         if self.access == "direct":
             if parsed.scheme != "s3":
@@ -483,7 +524,11 @@ class StoreCache:
             bucket = parsed.netloc
             if not bucket:
                 raise AuthUnavailable(f"cannot extract S3 bucket from url {url!r}")
-            return self._s3.get_store(provider=provider, bucket=bucket)
+            return self._s3.get_store(
+                provider=provider,
+                bucket=bucket,
+                credentials_endpoint=credentials_endpoint,
+            )
 
         if parsed.scheme not in ("http", "https"):
             raise AuthUnavailable(
