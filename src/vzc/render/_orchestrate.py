@@ -19,6 +19,7 @@ from vzc.render._aggregate import (
     RunMetadata,
     collect_run_metadata,
     collection_verdicts,
+    collection_features,
     cubability_results,
     read_check_results,
     other_errors_for_phase,
@@ -124,6 +125,7 @@ def _run_render(
         datatree_tax = summary.datatree_taxonomy
         cube_results = summary.cubability_results
         read_checks = summary.read_checks
+        features = summary.features
         other_parse_errors = summary.other_parse_errors
         other_dataset_errors = summary.other_dataset_errors
         other_datatree_errors = summary.other_datatree_errors
@@ -145,6 +147,7 @@ def _run_render(
         datatree_tax = taxonomy_counts(results_dir, "datatree")
         cube_results = cubability_results(results_dir, verdicts)
         read_checks = read_check_results(results_dir)
+        features = collection_features(verdicts, results_dir, cube_results)
         other_parse_errors = other_errors_for_phase(results_dir, "parse")
         other_dataset_errors = other_errors_for_phase(results_dir, "dataset")
         other_datatree_errors = other_errors_for_phase(results_dir, "datatree")
@@ -171,6 +174,7 @@ def _run_render(
                 other_datatree_errors=other_datatree_errors,
                 skipped_by_format=skipped_format_rows,
                 read_checks=read_checks,
+                features=features,
                 survey_tool_version=metadata.survey_tool_version,
                 virtualizarr_version=metadata.virtualizarr_version,
                 zarr_version=metadata.zarr_version,
@@ -208,5 +212,6 @@ def _run_render(
         metadata=metadata,
         skipped_by_format=skipped_format_rows,
         read_checks=read_checks,
+        features=features,
     )
     out_path.write_text(text)

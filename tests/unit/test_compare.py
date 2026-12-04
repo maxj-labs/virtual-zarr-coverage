@@ -299,3 +299,15 @@ def test_a_collection_excluded_by_level_is_compared_on_what_was_measured():
     cube.verdict = CubabilityVerdict.EXCLUDED_BY_POLICY
     score = _score(grade="D", chunk_shape_stable="no", blocker="H2: chunk shape")
     assert _one(score, cube).label is Label.AGREE
+
+
+def test_a_chunk_length_change_along_the_join_axis_matches_the_chunk_shape_column():
+    score = _score(grade="D", chunk_shape_stable="no", blocker="H2: chunk shape")
+    row = _one(score, _compared(DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS))
+    assert row.label is Label.AGREE
+
+
+def test_a_missing_value_marker_change_matches_the_cf_column():
+    score = _score(grade="C", cf_stable="no", blocker="S1: fill values differ")
+    row = _one(score, _compared(DifferenceKind.MISSING_VALUE_MARKER_DIFFERS))
+    assert row.label is Label.AGREE

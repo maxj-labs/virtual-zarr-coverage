@@ -87,12 +87,14 @@ class DifferenceKind(StrEnum):
     TIME_ENCODING_DIFFERS = "TIME_ENCODING_DIFFERS"
     UNITS_DIFFER = "UNITS_DIFFER"
     PACKING_DIFFERS = "PACKING_DIFFERS"
+    MISSING_VALUE_MARKER_DIFFERS = "MISSING_VALUE_MARKER_DIFFERS"
     FILL_VALUE_DIFFERS = "FILL_VALUE_DIFFERS"
     UNWRITTEN_CHUNK_FILL_DIFFERS = "UNWRITTEN_CHUNK_FILL_DIFFERS"
     NEEDS_NEW_DIMENSION = "NEEDS_NEW_DIMENSION"
     DIM_SIZE_DIFFERS = "DIM_SIZE_DIFFERS"
     COORD_VALUES_DIFFER = "COORD_VALUES_DIFFER"
     CHUNK_SHAPE_DIFFERS = "CHUNK_SHAPE_DIFFERS"
+    CONCAT_CHUNK_LENGTH_DIFFERS = "CONCAT_CHUNK_LENGTH_DIFFERS"
     INTERIOR_PARTIAL_CHUNK = "INTERIOR_PARTIAL_CHUNK"
     COINCIDENT_GRANULES = "COINCIDENT_GRANULES"
     CONCAT_COORD_OVERLAPS = "CONCAT_COORD_OVERLAPS"
@@ -112,6 +114,7 @@ _KIND_INFO: dict[DifferenceKind, tuple[RemedyTier, bool]] = {
     DifferenceKind.TIME_ENCODING_DIFFERS: (RemedyTier.BUILD_OPTION, True),
     DifferenceKind.UNITS_DIFFER: (RemedyTier.NEEDS_REVIEW, True),
     DifferenceKind.PACKING_DIFFERS: (RemedyTier.PROTOTYPE, True),
+    DifferenceKind.MISSING_VALUE_MARKER_DIFFERS: (RemedyTier.PROTOTYPE, True),
     DifferenceKind.FILL_VALUE_DIFFERS: (RemedyTier.BUILD_OPTION, True),
     DifferenceKind.UNWRITTEN_CHUNK_FILL_DIFFERS: (RemedyTier.PROTOTYPE, True),
     DifferenceKind.NEEDS_NEW_DIMENSION: (RemedyTier.BUILD_OPTION, True),
@@ -119,6 +122,7 @@ _KIND_INFO: dict[DifferenceKind, tuple[RemedyTier, bool]] = {
     DifferenceKind.DIM_SIZE_DIFFERS: (RemedyTier.NO_KNOWN_ROUTE, False),
     DifferenceKind.COORD_VALUES_DIFFER: (RemedyTier.NO_KNOWN_ROUTE, False),
     DifferenceKind.CHUNK_SHAPE_DIFFERS: (RemedyTier.PROTOTYPE, False),
+    DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS: (RemedyTier.PROTOTYPE, False),
     DifferenceKind.INTERIOR_PARTIAL_CHUNK: (RemedyTier.PROTOTYPE, False),
     DifferenceKind.CONCAT_COORD_OVERLAPS: (RemedyTier.NO_KNOWN_ROUTE, False),
 }
@@ -160,8 +164,13 @@ DIFFERENCE_REMEDIES: dict[DifferenceKind, str] = {
         "are recorded for that."
     ),
     DifferenceKind.PACKING_DIFFERS: (
-        "One array applies one scale, offset and fill value to every chunk; "
+        "One array applies one scale factor and offset to every chunk; "
         "joining needs them set per chunk, which only prototype codecs provide."
+    ),
+    DifferenceKind.MISSING_VALUE_MARKER_DIFFERS: (
+        "One array has one _FillValue and missing_value, so values marked "
+        "missing with another number would read as data; remapping the "
+        "marker per chunk needs prototype codecs."
     ),
     DifferenceKind.FILL_VALUE_DIFFERS: (
         "One array has one stored fill value. With every chunk written it is "
@@ -193,8 +202,13 @@ DIFFERENCE_REMEDIES: dict[DifferenceKind, str] = {
         "dimension, so they are not slices of one grid."
     ),
     DifferenceKind.CHUNK_SHAPE_DIFFERS: (
-        "A Zarr array has one regular chunk grid; joining needs a "
-        "variable-chunk grid or virtual shards, both prototypes."
+        "A Zarr array has one regular chunk grid. A chunk shape that changes "
+        "off the join axis needs the old and new chunks presented as one "
+        "grid (virtual shards), a prototype."
+    ),
+    DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS: (
+        "A chunk length that changes along the join axis needs a "
+        "variable-chunk grid, a prototype."
     ),
     DifferenceKind.INTERIOR_PARTIAL_CHUNK: (
         "A granule whose length is not a multiple of its chunk length leaves "
@@ -672,38 +686,39 @@ def _attribute_differences(
             )
 
         # An absent scale_factor decodes as 1 and an absent add_offset as 0.
-        packing = {
-            "scale_factor": {_as_float(a.get("scale_factor"), 1.0) for a in attrs},
-            "add_offset": {_as_float(a.get("add_offset"), 0.0) for a in attrs},
-            "_FillValue": {a.get("_FillValue") for a in attrs},
-            "missing_value": {a.get("missing_value") for a in attrs},
+        per_granule = {
+            "scale_factor": [_as_float(a.get("scale_factor"), 1.0) for a in attrs],
+            "add_offset": [_as_float(a.get("add_offset"), 0.0) for a in attrs],
+            "_FillValue": [a.get("_FillValue") for a in attrs],
+            "missing_value": [a.get("missing_value") for a in attrs],
         }
-        differing = [
-            f"{key} {sorted(str(v) for v in values)}"
-            for key, values in packing.items()
-            if len(values) > 1
-        ]
-        if differing:
-            out.append(
-                Difference(
-                    DifferenceKind.PACKING_DIFFERS,
-                    name,
-                    f"{name} is packed differently: "
-                    + "; ".join(differing)
-                    + _sides(
-                        [
-                            (
-                                _as_float(a.get("scale_factor"), 1.0),
-                                _as_float(a.get("add_offset"), 0.0),
-                                a.get("_FillValue"),
-                                a.get("missing_value"),
-                            )
-                            for a in attrs
-                        ],
-                        labels,
-                    ),
+        for kind, keys, wording in (
+            (
+                DifferenceKind.PACKING_DIFFERS,
+                ("scale_factor", "add_offset"),
+                "is packed differently",
+            ),
+            (
+                DifferenceKind.MISSING_VALUE_MARKER_DIFFERS,
+                ("_FillValue", "missing_value"),
+                "marks missing values differently",
+            ),
+        ):
+            differing = [
+                f"{key} {sorted({str(v) for v in per_granule[key]})}"
+                for key in keys
+                if len(set(per_granule[key])) > 1
+            ]
+            if differing:
+                out.append(
+                    Difference(
+                        kind,
+                        name,
+                        f"{name} {wording}: "
+                        + "; ".join(differing)
+                        + _sides(list(zip(*(per_granule[k] for k in keys))), labels),
+                    )
                 )
-            )
 
     if all("storage_fill_value" in e for e in entries):
         fills = {e["storage_fill_value"] for e in entries}
@@ -898,29 +913,31 @@ def _chunk_shape_differences(
         if len({tuple(fp["data_vars"][name]["dims"]) for fp in fps}) > 1:
             continue  # reported as DIMS_DIFFER; positions do not line up
         chunks_lists = [fp["data_vars"][name]["chunks"] for fp in fps]
-        parts: list[str] = []
+        off_axis: list[str] = []
+        on_axis: list[str] = []
         for i, d in enumerate(dims):
             vals = {c[i] for c in chunks_lists if i < len(c)}
             if len(vals) <= 1:
                 continue
             if d == concat_dim:
-                parts.append(
+                on_axis.append(
                     f"variable {name} chunk length differs along concat dim "
                     f"{d}: {sorted(vals)}"
                 )
             else:
-                parts.append(
+                off_axis.append(
                     f"variable {name} chunk shape incompatible on dim {d}: "
                     f"{sorted(vals)}"
                 )
-        if parts:
-            out.append(
-                Difference(
-                    DifferenceKind.CHUNK_SHAPE_DIFFERS,
-                    name,
-                    "; ".join(parts) + _sides([tuple(c) for c in chunks_lists], labels),
-                )
-            )
+        sides = _sides([tuple(c) for c in chunks_lists], labels)
+        # Two kinds because they need different things: a chunk shape that
+        # changes off the join axis, and a chunk length that changes along it.
+        for kind, parts in (
+            (DifferenceKind.CHUNK_SHAPE_DIFFERS, off_axis),
+            (DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS, on_axis),
+        ):
+            if parts:
+                out.append(Difference(kind, name, "; ".join(parts) + sides))
     return out
 
 
@@ -1114,6 +1131,8 @@ def check_cubability(
         DifferenceKind.CODECS_DIFFER,
         DifferenceKind.CHUNK_SHAPE_DIFFERS,
     }
+    if concat_dim is not None or stacks:
+        checked.add(DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS)
     if all("codec_config" in e for fp in fps for e in fp["data_vars"].values()) and any(
         fp["data_vars"] for fp in fps
     ):
@@ -1123,6 +1142,7 @@ def check_cubability(
             DifferenceKind.TIME_ENCODING_DIFFERS,
             DifferenceKind.UNITS_DIFFER,
             DifferenceKind.PACKING_DIFFERS,
+            DifferenceKind.MISSING_VALUE_MARKER_DIFFERS,
         }
     if _attributes_recorded(fps, "storage_fill_value"):
         checked |= {

@@ -221,7 +221,7 @@ Each kind sits in a **remedy tier** (`RemedyTier`), and a collection's tier is t
 | `NO_DIFFERENCE` | The sampled granules agree on everything compared. | — |
 | `BUILD_OPTION` | Released tools give a correct store if it is built a particular way. | `TIME_ENCODING_DIFFERS` (load the variable so each granule is decoded with its own units), `VARIABLES_DIFFER` (build over the shared variables, or accept fill values where a variable is absent), `NEEDS_NEW_DIMENSION` (place each granule on a new dimension), `COINCIDENT_GRANULES` (choose one file per slot), `FILL_VALUE_DIFFERS` (write Zarr v3; see below) |
 | `NEEDS_REVIEW` | Whether the difference matters is a question about the data, not the tools; someone who knows the product has to answer it. | `UNITS_DIFFER` |
-| `PROTOTYPE` | Joined so far only with codecs and store features that are not in released Zarr, VirtualiZarr or Icechunk. | `CODECS_DIFFER`, `CODEC_PARAMETERS_DIFFER`, `DTYPE_DIFFERS`, `CHUNK_SHAPE_DIFFERS`, `INTERIOR_PARTIAL_CHUNK`, `PACKING_DIFFERS`, `UNWRITTEN_CHUNK_FILL_DIFFERS` |
+| `PROTOTYPE` | Joined so far only with codecs and store features that are not in released Zarr, VirtualiZarr or Icechunk. | `CODECS_DIFFER`, `CODEC_PARAMETERS_DIFFER`, `DTYPE_DIFFERS`, `CHUNK_SHAPE_DIFFERS` (off the join axis), `CONCAT_CHUNK_LENGTH_DIFFERS` (along it), `INTERIOR_PARTIAL_CHUNK`, `PACKING_DIFFERS` (scale factor, offset), `MISSING_VALUE_MARKER_DIFFERS` (`_FillValue`, `missing_value`), `UNWRITTEN_CHUNK_FILL_DIFFERS` |
 | `NO_KNOWN_ROUTE` | No way to present the granules as one array without rewriting or reinterpreting the data is known to this survey. | `DIMS_DIFFER`, `DIM_SIZE_DIFFERS`, `COORD_VALUES_DIFFER`, `CONCAT_COORD_OVERLAPS` |
 
 **Units differences are for review.** A joined array carries one `units` string, so where granules state different ones some of them end up mislabelled. That can be a relabelling of the same quantity (`fraction (between 0 and 1)` becoming `1`) or a real change in the numbers (`K` becoming `degC`), and the survey cannot tell which. `UNITS_DIFFER` therefore sits in its own tier, `NEEDS_REVIEW`, ranked above `BUILD_OPTION` and below `PROTOTYPE`: a collection whose hardest difference is a units change is counted as needing a person, not as a dead end. The difference carries structured `evidence` for that person: per units string, the granules stating it and the distinct values among them of `long_name`, `standard_name`, `valid_min`, `valid_max`, `valid_range`, `scale_factor`, `add_offset` and the data type, plus `spelling_only` (the strings are equal once case and everything but letters and digits are ignored). The report lists each case in a "Units differences for review" table and the summary digest keeps the full evidence. Units on a time axis (`… since …`) are `TIME_ENCODING_DIFFERS` instead, and a granule that states no units is left out.
@@ -687,12 +687,29 @@ On the first run, `results_dir` has no Parquet shards and `done` is empty — so
 
 `render/_aggregate.py` reads `output/state.json` (via `vzc.state.load_state`) and the full Parquet log (via `vzc.state.iter_rows`, a thin wrapper over `pyarrow.parquet.read_table` that yields one Python dict per shard row). All aggregation is done in pure Python — no SQL engine. The emitted Markdown contains:
 
+- **What each collection needs** — the report's lead; see [Features](#features) below.
 - Overview Sankey (collections → parsable → datasetable → cubable).
 - Per-phase verdict tables (`all_pass` / `partial_pass` / `all_fail` / `not_attempted` / `skipped`). `skipped` is assigned at the collection level from `collections.skip_reason`; the other verdicts are derived from the Parquet log.
 - Per-phase failure taxonomy (see [Failure Taxonomy](taxonomy.md)) with both granule and distinct-collection counts.
 - Per-DAAC and per-format-family tables in the form "parsable / datasetable / cubable (% of the previous column)."
 - Top-50 raw errors per phase for the `OTHER` bucket, seeding the next round of taxonomy refinement.
 - Full per-collection table at the end.
+
+### Features
+
+The phases answer "how far did this granule get". Someone reading the results asks what it would take to present a collection as one coherent virtual collection, and which missing capability holds back the most collections. `vzc/features.py` restates the per-phase outcomes that way, and the report leads with it.
+
+A **feature** is one capability of the tooling, kept fine enough to act on. There is one per kind of difference between granules (19), one per reader failure bucket and phase (a missing parser is further split by format family, so "a parser for HDF4 files" and "a parser for GeoTIFF files" are separate rows), one for a per-collection override, and one for opening as a DataTree. Features are deliberately not pre-grouped: each carries a group (`Reading a granule`, `Opening it in xarray`, `Joining granules into one array`, `Keeping values right`, `Not assessed`), so they can be added up, which they could not be split apart from.
+
+Each feature has a **status**: `released` (released tools do it, by default or as a build choice), `needs review` (a question about the data for someone who knows the product), `prototype` (done only with unreleased codecs or store features), `missing` (the released reader fails), `none known`, or `not assessed`. For a difference the status is derived from its remedy tier, so `_KIND_INFO` stays the one place that says how hard each difference is. Failures of the run (timeout, refused access, network, no credentials, not prefetched) are `not assessed`, not features of the data.
+
+A collection is described by the set of features it requires (`required_features`) and by its **readiness** (`readiness`), set by the hardest of them: ready as is, ready with released settings, needs a review, blocked on a feature, or not assessed. A known blocker outranks an unassessed part, which outranks a review item, so a collection is never called ready, or one decision from ready, while part of it has not been looked at. Collections skipped before sampling as non-array data have no features and are not counted.
+
+The headline table (`count_features`) has one row per feature: how many collections need it, and for how many it is the **only thing missing**, meaning exactly one of the collection's features is not released and nothing about it went unassessed. That second number is what a maintainer or funder ranks by.
+
+The cubability verdict and the funnel remain, as diagnostics. "Cubable" in the funnel counts every `FEASIBLE` verdict, which includes collections with silent differences; readiness is the number to quote.
+
+Limits: counts are of collections, unweighted by granule count, volume or use; a feature is "required" on the evidence of the sampled granules only; and "only this missing" assumes the feature's status is right, which for `prototype` rests on work outside this repository.
 
 ## Snapshots and history
 

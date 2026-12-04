@@ -296,7 +296,9 @@ def test_cf_fill_value_difference_is_a_packing_difference():
     fps = _pair()
     fps[0]["data_vars"]["temp"]["decode_attrs"] = {"_FillValue": "-9999.0"}
     fps[1]["data_vars"]["temp"]["decode_attrs"] = {"_FillValue": "-32767.0"}
-    assert _kinds(check_cubability(fps)) == [DifferenceKind.PACKING_DIFFERS]
+    assert _kinds(check_cubability(fps)) == [
+        DifferenceKind.MISSING_VALUE_MARKER_DIFFERS
+    ]
 
 
 def test_data_variable_units_difference_is_silent():
@@ -332,7 +334,7 @@ def test_chunk_length_change_along_the_concat_dim_is_incompatible():
     fps[1]["data_vars"]["temp"]["chunks"] = [5, 5, 10]
     r = check_cubability(fps)
     assert r.verdict is CubabilityVerdict.INCOMPATIBLE
-    assert _kinds(r) == [DifferenceKind.CHUNK_SHAPE_DIFFERS]
+    assert _kinds(r) == [DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS]
     assert "time" in r.differences[0].detail
 
 
@@ -500,7 +502,7 @@ def test_partial_chunk_is_reported_alongside_a_chunk_length_change():
     fps[0]["data_vars"]["temp"]["chunks"] = [4, 5, 10]
     fps[1]["data_vars"]["temp"]["chunks"] = [3, 5, 10]
     assert _kinds(check_cubability(fps)) == [
-        DifferenceKind.CHUNK_SHAPE_DIFFERS,
+        DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS,
         DifferenceKind.INTERIOR_PARTIAL_CHUNK,
     ]
 
@@ -728,3 +730,39 @@ def test_coordinate_units_difference_is_marked_as_a_coordinate():
 def test_other_kinds_carry_no_evidence():
     r = check_cubability(_pair(codecs=("Zstd",)))
     assert r.differences[0].evidence is None
+
+
+# --- Finer kinds -------------------------------------------------------------
+
+
+def test_chunk_changes_on_and_off_the_join_axis_are_separate_differences():
+    """They need different things: a variable-chunk grid, or virtual shards."""
+    fps = _pair()
+    fps[1]["data_vars"]["temp"]["chunks"] = [5, 2, 10]
+    r = check_cubability(fps)
+    assert _kinds(r) == [
+        DifferenceKind.CHUNK_SHAPE_DIFFERS,
+        DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS,
+    ]
+    assert "lat" in r.differences[0].detail and "time" not in r.differences[0].detail
+    assert "time" in r.differences[1].detail and "lat" not in r.differences[1].detail
+
+
+def test_scale_and_missing_value_marker_changes_are_separate_differences():
+    fps = _pair()
+    fps[0]["data_vars"]["temp"]["decode_attrs"] = {
+        "scale_factor": "0.01",
+        "missing_value": "-9999.0",
+    }
+    fps[1]["data_vars"]["temp"]["decode_attrs"] = {
+        "scale_factor": "0.1",
+        "missing_value": "-1.0",
+    }
+    r = check_cubability(fps)
+    assert _kinds(r) == [
+        DifferenceKind.PACKING_DIFFERS,
+        DifferenceKind.MISSING_VALUE_MARKER_DIFFERS,
+    ]
+    assert "missing_value" not in r.differences[0].detail
+    assert "scale_factor" not in r.differences[1].detail
+    assert all(d.silent for d in r.differences)
