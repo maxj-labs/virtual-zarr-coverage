@@ -165,6 +165,9 @@ def collection_verdicts(
         out.append(
             VerdictRow(
                 concept_id=c.concept_id,
+                short_name=c.short_name,
+                version=c.version,
+                num_granules=c.num_granules,
                 daac=c.daac,
                 format_family=c.format_family,
                 skip_reason=c.skip_reason,
@@ -346,8 +349,7 @@ def three_phase_rows(
         cubable = sum(
             1
             for v in cube_eligible
-            if cube_results.get(v["concept_id"], _NOT_ATTEMPTED).verdict
-            == CubabilityVerdict.FEASIBLE
+            if cube_results.get(v["concept_id"], _NOT_ATTEMPTED).joins_cleanly
         )
         rows.append(
             ThreePhaseRow(
@@ -398,12 +400,18 @@ def collection_features(
     """
     failures: dict[str, list[tuple[str, Bucket]]] = {}
     overridden: set[str] = set()
+    no_fingerprint: set[str] = set()
     for r in iter_rows(results_dir):
         cid = r.get("collection_concept_id")
         if cid is None:
             continue
         if r.get("override_applied"):
             overridden.add(cid)
+        # A granule that opened as a Dataset should have a fingerprint. When
+        # it has none, extraction failed (attempt only logs that), and the
+        # granule silently dropped out of the cross-granule comparison.
+        if r.get("dataset_success") and not r.get("fingerprint"):
+            no_fingerprint.add(cid)
         for phase in ("parse", "dataset"):
             error_type = r.get(f"{phase}_error_type")
             if error_type:
@@ -419,6 +427,7 @@ def collection_features(
             cube_results.get(cid, not_attempted),
             failures=failures.get(cid, []),
             override_applied=cid in overridden,
+            fingerprint_missing=cid in no_fingerprint,
         )
         if features is not None:
             out[cid] = features
