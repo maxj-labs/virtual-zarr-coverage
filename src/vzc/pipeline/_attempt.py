@@ -276,6 +276,7 @@ class SingleGranuleAttempt:
         ):
             fsspec_storage_options = self.cache.fsspec_s3_options(
                 self.granule.provider,
+                url=self.granule.url,
                 **(
                     {"credentials_endpoint": self.granule.s3_credentials_endpoint}
                     if self.granule.s3_credentials_endpoint
