@@ -347,9 +347,9 @@ def test_sample_one_collection_records_dmrpp_url_for_opendap_collection(
         "vzc.cmr._sample._fetch_with_retry",
         lambda concept_id, offset, *, sort_key, bin_index: make_fake_granule(
             "G1",
-            urls=lambda access: ["s3://b/G1.h5"]
-            if access == "direct"
-            else ["https://x/G1.h5"],
+            urls=lambda access: (
+                ["s3://b/G1.h5"] if access == "direct" else ["https://x/G1.h5"]
+            ),
         ),
     )
     coll = {
@@ -695,3 +695,67 @@ def test_sample_keeps_the_granule_count_it_looked_up(tmp_state_path, monkeypatch
     sample(n_bins=2)
 
     assert load_state(tmp_state_path).collections[0].num_granules == 1234
+
+
+_OPERA_FILES = [
+    {"Name": "G1.h5", "SizeInBytes": 103501},  # metadata only
+    {"Name": "G1_VV.tif", "SizeInBytes": 6845635},
+    {"Name": "G1_VH.tif", "SizeInBytes": 6960953},
+    {"Name": "G1.iso.xml", "SizeInBytes": 161534},
+]
+
+
+def _sample_opera(monkeypatch, family: str = "HDF5"):
+    umm = {"DataGranule": {"ArchiveAndDistributionInformation": _OPERA_FILES}}
+    monkeypatch.setattr(
+        "vzc.cmr._sample._fetch_with_retry",
+        lambda concept_id, offset, *, sort_key, bin_index: make_fake_granule(
+            "G1", umm=umm, urls=_opera_like_links
+        ),
+    )
+    coll = {
+        "concept_id": "C1",
+        "time_start": None,
+        "time_end": None,
+        "num_granules": 1,
+        "format_family": family,
+    }
+    (granule,) = sample_one_collection(coll, n_bins=1)
+    return granule
+
+
+def test_sample_takes_the_largest_array_file_when_sizes_are_known(monkeypatch):
+    """OPERA RTC declares HDF5, but its .h5 is 100 KB of metadata and the
+    imagery is in the GeoTIFFs. The data is where the bytes are."""
+    granule = _sample_opera(monkeypatch)
+    # Of the links the granule offers: VV.tif, the XML record and the .h5.
+    assert granule.s3_url == "s3://b/G1_VV.tif"
+    assert granule.https_url == "https://ex/G1_VV.tif"
+
+
+def test_sample_records_the_size_of_the_file_it_chose(monkeypatch):
+    assert _sample_opera(monkeypatch).size_bytes == 6845635
+
+
+def test_files_that_are_not_array_formats_are_never_chosen_for_their_size(monkeypatch):
+    files = [
+        {"Name": "G1.h5", "SizeInBytes": 5_000},
+        {"Name": "G1.iso.xml", "SizeInBytes": 9_000_000},
+    ]
+    monkeypatch.setattr(
+        "vzc.cmr._sample._fetch_with_retry",
+        lambda concept_id, offset, *, sort_key, bin_index: make_fake_granule(
+            "G1",
+            umm={"DataGranule": {"ArchiveAndDistributionInformation": files}},
+            urls=lambda access: ["s3://b/G1.iso.xml", "s3://b/G1.h5"],
+        ),
+    )
+    coll = {
+        "concept_id": "C1",
+        "time_start": None,
+        "time_end": None,
+        "num_granules": 1,
+        "format_family": "HDF5",
+    }
+    (granule,) = sample_one_collection(coll, n_bins=1)
+    assert granule.s3_url == "s3://b/G1.h5"
