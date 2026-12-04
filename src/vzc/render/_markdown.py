@@ -10,6 +10,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Literal
 
+from vzc.features import (
+    Feature,
+    FeatureStatus,
+    Readiness,
+    count_features,
+    readiness,
+)
 from vzc.pipeline._readcheck import ReadCheckSummary
 from vzc.pipeline._cubability import (
     DIFFERENCE_REMEDIES,
@@ -17,7 +24,6 @@ from vzc.pipeline._cubability import (
     CubabilityVerdict,
     Difference,
     DifferenceKind,
-    RemedyTier,
 )
 from vzc.core.processing_level import CUBE_MIN_RANK
 from vzc.render._aggregate import (
@@ -219,53 +225,126 @@ def _render_skipped_by_format(
     return lines
 
 
-_TIER_MEANINGS: dict[RemedyTier, str] = {
-    RemedyTier.NO_DIFFERENCE: "The sampled granules agree on everything compared.",
-    RemedyTier.BUILD_OPTION: (
-        "Released tools give a correct store if it is built a particular way."
+_READINESS_ROWS: tuple[tuple[Readiness, str, str], ...] = (
+    (
+        Readiness.READY_AS_IS,
+        "Ready as is",
+        "The sampled granules join with released tools and nothing to decide.",
     ),
-    RemedyTier.NEEDS_REVIEW: (
-        "Whether the difference matters depends on the data; someone who "
-        "knows the product has to say. See the review table below."
+    (
+        Readiness.READY_WITH_SETTINGS,
+        "Ready with released settings",
+        "Released tools do it, given the build choices listed for the collection.",
     ),
-    RemedyTier.PROTOTYPE: (
-        "Joined so far only with codecs and store features that are not in "
-        "released Zarr, VirtualiZarr or Icechunk."
+    (
+        Readiness.NEEDS_REVIEW,
+        "Needs a review",
+        "Nothing is missing from the tools; a person who knows the product "
+        "has to settle a question about the data.",
     ),
-    RemedyTier.NO_KNOWN_ROUTE: (
-        "No way to present the granules as one array without rewriting or "
-        "reinterpreting the data is known to this survey."
+    (
+        Readiness.BLOCKED,
+        "Blocked on a feature",
+        "At least one feature it requires is not in released tools.",
     ),
+    (
+        Readiness.NOT_ASSESSED,
+        "Not assessed",
+        "The survey could not look at part of it, and found no blocker in the rest.",
+    ),
+)
+
+_STATUS_WORDS: dict[FeatureStatus, str] = {
+    FeatureStatus.RELEASED: "released",
+    FeatureStatus.NEEDS_REVIEW: "needs review",
+    FeatureStatus.PROTOTYPE: "prototype",
+    FeatureStatus.MISSING: "missing",
+    FeatureStatus.NONE_KNOWN: "none known",
+    FeatureStatus.NOT_ASSESSED: "not assessed",
 }
 
 
-def _render_differences(cube_results: dict[str, CubabilityResult]) -> list[str]:
-    """Render what it would take to join each compared collection's granules.
+def _render_features(features: dict[str, list[Feature]]) -> list[str]:
+    """Render the report's lead: what each collection needs to be one collection.
 
-    A collection counts once, under the tier of its hardest difference. The
-    second table lists every kind of difference with the collections showing it.
+    Three tables: collections by readiness; every required feature with how
+    many collections need it and how many it alone would unlock; and each
+    collection with its features. Collections skipped as non-array data are
+    not in `features` and so not counted.
+    """
+    if not features:
+        return []
+    by_readiness = Counter(readiness(f) for f in features.values())
+    lines = ["## What each collection needs\n"]
+    lines.append(
+        f"What it takes to present each of the {len(features)} array-like "
+        "collections as one coherent virtual collection, judged from its "
+        "sampled granules. A collection is counted once, under the hardest "
+        "thing it requires.\n"
+    )
+    lines.append("| Readiness | Collections | Meaning |\n|---|---:|---|")
+    for key, label, meaning in _READINESS_ROWS:
+        lines.append(f"| {label} | {by_readiness[key]} | {meaning} |")
+    lines.append("")
+
+    counts = count_features(features)
+    if counts:
+        lines.append("### Features required\n")
+        lines.append(
+            'One row per capability some collection requires. "Only this '
+            'missing" counts the collections for which that feature is the '
+            "single thing not yet released, so building it would make them "
+            "ready; it does not apply to features already released. Status: "
+            "*released* (released tools do it, by default or as a build "
+            "choice), *needs review* (a question about the data for someone "
+            "who knows the product), *prototype* (done only with unreleased "
+            "codecs or store features), *missing* (the released reader "
+            "fails), *none known* (no way without rewriting the data), *not "
+            "assessed* (the survey could not look).\n"
+        )
+        lines.append(
+            "| Group | Feature | Status | Collections needing it | "
+            "Only this missing | Examples |\n|---|---|---|---:|---:|---|"
+        )
+        for c in counts:
+            unlocks = (
+                "-"
+                if c.feature.status
+                in (FeatureStatus.RELEASED, FeatureStatus.NOT_ASSESSED)
+                else str(len(c.only_one_missing))
+            )
+            lines.append(
+                f"| {c.feature.group.value} | {c.feature.label} | "
+                f"{_STATUS_WORDS[c.feature.status]} | {len(c.needed_by)} | "
+                f"{unlocks} | {', '.join(c.needed_by[:3])} |"
+            )
+        lines.append("")
+
+    labels = {key: label for key, label, _ in _READINESS_ROWS}
+    lines.append("### By collection\n")
+    lines.append("| concept_id | Readiness | Features required |\n|---|---|---|")
+    for cid in sorted(features):
+        required = features[cid]
+        listed = "; ".join(f"{f.label} ({_STATUS_WORDS[f.status]})" for f in required)
+        lines.append(
+            f"| {cid} | {labels[readiness(required)]} | {listed or 'nothing'} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _render_differences(cube_results: dict[str, CubabilityResult]) -> list[str]:
+    """Render every kind of difference found between granules, as a diagnostic.
+
+    The lead section says what each collection needs; this lists the raw
+    findings behind the join and value features, with the collections showing
+    each and whether a combine raises on it.
     """
     compared = {cid: r for cid, r in cube_results.items() if r.remedy_tier is not None}
     if not compared:
         return []
 
-    lines = ["### What it would take to join the granules\n"]
-    lines.append(
-        f"{len(compared)} collection(s) had two or more granules compared, "
-        "including any below the cube level (their verdict stays "
-        "EXCLUDED_BY_POLICY). "
-        "Each is counted once, under its hardest difference. A verdict of "
-        "FEASIBLE says a combine would not raise; the tier says whether its "
-        "result can be trusted and what a join would need.\n"
-    )
-    by_tier: Counter[RemedyTier] = Counter(
-        r.remedy_tier for r in compared.values() if r.remedy_tier is not None
-    )
-    lines.append("| Remedy tier | Collections | Meaning |\n|---|---:|---|")
-    for tier in RemedyTier:
-        lines.append(f"| {tier.value} | {by_tier[tier]} | {_TIER_MEANINGS[tier]} |")
-    lines.append("")
-
+    lines: list[str] = []
     collections_by_kind: dict[DifferenceKind, list[str]] = {}
     example: dict[DifferenceKind, Difference] = {}
     for cid, r in compared.items():
@@ -414,6 +493,7 @@ def render_report(
     metadata: RunMetadata | None = None,
     skipped_by_format: list[tuple[str, str, int, list[str]]] | None = None,
     read_checks: dict[str, ReadCheckSummary] | None = None,
+    features: dict[str, list[Feature]] | None = None,
 ) -> str:
     """Render the full Markdown report from pre-computed phase verdicts and taxonomy counts."""
     fs = figure_stems or {}
@@ -430,6 +510,8 @@ def render_report(
         lines.extend(_render_metadata_block(metadata, verdicts))
 
     lines.extend(_render_reading_guide())
+
+    lines.extend(_render_features(features or {}))
 
     lines.append("## Overview\n")
     if "sankey" in fs:

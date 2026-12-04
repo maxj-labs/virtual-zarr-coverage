@@ -22,10 +22,11 @@ from vzc.pipeline._cubability import (
     fingerprint_from_json,
 )
 from vzc.core.processing_level import CUBE_MIN_RANK, parse_rank
+from vzc.features import Feature, required_features
 from vzc.pipeline._readcheck import ReadCheckSummary
 from vzc.state._results import iter_rows
 from vzc.state._io import SurveyState
-from vzc.core.taxonomy import classify
+from vzc.core.taxonomy import Bucket, classify
 from vzc.core.types import Fingerprint, VerdictRow
 
 
@@ -380,4 +381,45 @@ def read_check_results(results_dir: Path | str) -> dict[str, ReadCheckSummary]:
         for name in (r.get("read_different_variables") or "").split(", "):
             if name and name not in summary.different_variables:
                 summary.different_variables.append(name)
+    return out
+
+
+def collection_features(
+    verdicts: list[VerdictRow],
+    results_dir: Path | str,
+    cube_results: dict[str, CubabilityResult],
+) -> dict[str, list[Feature]]:
+    """``{concept_id: [Feature, ...]}`` for every array-like collection.
+
+    Gathers what :func:`vzc.features.required_features` needs from the
+    Parquet log: the distinct failure buckets among a collection's granules,
+    per phase, and whether an override was applied. Collections skipped
+    before sampling are left out.
+    """
+    failures: dict[str, list[tuple[str, Bucket]]] = {}
+    overridden: set[str] = set()
+    for r in iter_rows(results_dir):
+        cid = r.get("collection_concept_id")
+        if cid is None:
+            continue
+        if r.get("override_applied"):
+            overridden.add(cid)
+        for phase in ("parse", "dataset"):
+            error_type = r.get(f"{phase}_error_type")
+            if error_type:
+                bucket = classify(error_type, r.get(f"{phase}_error_message"))
+                failures.setdefault(cid, []).append((phase, bucket))
+
+    not_attempted = CubabilityResult(CubabilityVerdict.NOT_ATTEMPTED)
+    out: dict[str, list[Feature]] = {}
+    for v in verdicts:
+        cid = v["concept_id"]
+        features = required_features(
+            v,
+            cube_results.get(cid, not_attempted),
+            failures=failures.get(cid, []),
+            override_applied=cid in overridden,
+        )
+        if features is not None:
+            out[cid] = features
     return out

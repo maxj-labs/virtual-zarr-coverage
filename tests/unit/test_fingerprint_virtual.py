@@ -212,6 +212,11 @@ _COMBINE_CASES = {
     ),
     DifferenceKind.PACKING_DIFFERS: ({"scale_factor": 0.5}, {"scale_factor": 0.25}),
     DifferenceKind.FILL_VALUE_DIFFERS: ({}, {"fill_value": -32767.0}),
+    DifferenceKind.MISSING_VALUE_MARKER_DIFFERS: ({}, {"fill_value": -32767.0}),
+    DifferenceKind.CONCAT_CHUNK_LENGTH_DIFFERS: (
+        {"steps": 2, "chunks": (1, 4, 5)},
+        {"steps": 2, "chunks": (2, 4, 5)},
+    ),
     DifferenceKind.CODEC_PARAMETERS_DIFFER: ({"complevel": 1}, {"complevel": 9}),
 }
 
