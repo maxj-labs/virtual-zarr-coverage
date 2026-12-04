@@ -359,3 +359,42 @@ def test_read_checks_survive_a_roundtrip(tmp_path: Path) -> None:
         read_checks=checks,
     )
     assert load_summary(p).read_checks == checks
+
+
+def test_difference_evidence_survives_a_roundtrip(tmp_path: Path) -> None:
+    from vzc.pipeline._cubability import Difference, DifferenceKind, RemedyTier
+
+    evidence = {
+        "variable": "temp",
+        "role": "data variable",
+        "spelling_only": False,
+        "sides": [
+            {"units": "K", "granules": ["G1"]},
+            {"units": "degC", "granules": ["G2"]},
+        ],
+    }
+    difference = Difference(
+        DifferenceKind.UNITS_DIFFER, "temp", "temp has different units", evidence
+    )
+    p = tmp_path / "summary.json"
+    dump_summary(
+        p,
+        verdicts=[_make_verdict("C1")],
+        parse_taxonomy={},
+        dataset_taxonomy={},
+        datatree_taxonomy={},
+        cubability_results={
+            "C1": CubabilityResult(
+                CubabilityVerdict.FEASIBLE,
+                differences=[difference],
+                remedy_tier=RemedyTier.NEEDS_REVIEW,
+            )
+        },
+        other_parse_errors=[],
+        other_dataset_errors=[],
+        other_datatree_errors=[],
+        survey_tool_version="1.2.3",
+    )
+    loaded = load_summary(p).cubability_results["C1"]
+    assert loaded.differences == [difference]
+    assert loaded.differences[0].evidence == evidence

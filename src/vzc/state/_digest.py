@@ -64,7 +64,12 @@ def dump_summary(
             "remedy_tier": r.remedy_tier.value if r.remedy_tier else None,
             "kinds_checked": sorted(k.value for k in r.kinds_checked),
             "differences": [
-                {"kind": d.kind.value, "subject": d.subject, "detail": d.detail}
+                {
+                    "kind": d.kind.value,
+                    "subject": d.subject,
+                    "detail": d.detail,
+                    **({"evidence": d.evidence} if d.evidence is not None else {}),
+                }
                 for d in r.differences
             ],
         }
@@ -156,7 +161,12 @@ def load_summary(path: Path | str) -> LoadedSummary:
             reason=info["reason"],
             concat_dim=info.get("concat_dim"),
             differences=[
-                Difference(DifferenceKind(d["kind"]), d["subject"], d["detail"])
+                Difference(
+                    DifferenceKind(d["kind"]),
+                    d["subject"],
+                    d["detail"],
+                    d.get("evidence"),
+                )
                 for d in info.get("differences", [])
             ],
             remedy_tier=(

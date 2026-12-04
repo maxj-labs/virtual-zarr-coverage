@@ -224,6 +224,10 @@ _TIER_MEANINGS: dict[RemedyTier, str] = {
     RemedyTier.BUILD_OPTION: (
         "Released tools give a correct store if it is built a particular way."
     ),
+    RemedyTier.NEEDS_REVIEW: (
+        "Whether the difference matters depends on the data; someone who "
+        "knows the product has to say. See the review table below."
+    ),
     RemedyTier.PROTOTYPE: (
         "Joined so far only with codecs and store features that are not in "
         "released Zarr, VirtualiZarr or Icechunk."
@@ -291,6 +295,65 @@ def _render_differences(cube_results: dict[str, CubabilityResult]) -> list[str]:
                 f"{', '.join(showing[:3])} | {DIFFERENCE_REMEDIES[kind]} |"
             )
         lines.append("")
+    return lines
+
+
+def _render_units_review(cube_results: dict[str, CubabilityResult]) -> list[str]:
+    """Render every units difference with what a reviewer needs to judge it.
+
+    A units string that changes between granules can be a relabelling of the
+    same quantity or a real change in the numbers. The survey cannot tell;
+    this table puts the two sides next to each other for someone who can.
+    """
+    rows: list[str] = []
+    for cid, result in cube_results.items():
+        for d in result.differences:
+            if d.kind is not DifferenceKind.UNITS_DIFFER or not d.evidence:
+                continue
+            sides = d.evidence["sides"]
+            units = " ↔ ".join(
+                f"`{s['units']}` ({', '.join(s['granules'][:4])}"
+                f"{', …' if len(s['granules']) > 4 else ''})"
+                for s in sides
+            )
+
+            def across(key: str) -> str:
+                """One side's values if every side agrees, else each side's."""
+                per_side = [", ".join(s.get(key) or []) or "-" for s in sides]
+                if len(set(per_side)) == 1:
+                    return per_side[0]
+                return " ↔ ".join(per_side)
+
+            def moved(key: str) -> str:
+                per_side = [tuple(s.get(key) or []) for s in sides]
+                return f"same {key}" if len(set(per_side)) == 1 else f"{key} differs"
+
+            rows.append(
+                f"| {cid} | {d.evidence['variable']} ({d.evidence['role']}) | "
+                f"{units} | {across('long_name')} | {across('standard_name')} | "
+                f"{across('valid_min')} to {across('valid_max')} | "
+                f"{moved('scale_factor')}, {moved('add_offset')}, {moved('dtype')} | "
+                f"{'yes' if d.evidence['spelling_only'] else 'no'} |"
+            )
+    if not rows:
+        return []
+    lines = ["### Units differences for review\n"]
+    lines.append(
+        "A joined array carries one units string. Where granules state "
+        "different ones, the survey cannot tell a relabelling from a change "
+        "in the numbers, so each case is listed for someone who knows the "
+        'product. "Spelling only" means the strings are equal once case, '
+        "spaces and punctuation are ignored. If the names and valid range "
+        "agree and the packing did not move, a relabelling is the likelier "
+        "reading; the summary digest has the full evidence.\n"
+    )
+    lines.append(
+        "| concept_id | variable | units (granules) | long_name | standard_name | "
+        "valid range | packing | spelling only |"
+    )
+    lines.append("|---|---|---|---|---|---|---|---|")
+    lines.extend(rows)
+    lines.append("")
     return lines
 
 
@@ -500,6 +563,7 @@ def render_report(
         lines.append("")
 
     lines.extend(_render_differences(cube_results))
+    lines.extend(_render_units_review(cube_results))
     lines.extend(_render_read_checks(read_checks or {}))
 
     if "by_daac" in fs:
