@@ -633,3 +633,65 @@ def test_retry_on_empty_bin(
     assert {r.stratification_bin for r in rows} == expected_bins
     has_warning = any("after retry" in rec.message for rec in caplog.records)
     assert has_warning == expect_warning
+
+
+# --- Found on a run in us-west-2 ---------------------------------------------
+
+
+def _opera_like_links(access: str) -> list[str]:
+    """A granule that bundles several files; the data file is not listed first."""
+    base = "s3://b/G1" if access == "direct" else "https://ex/G1"
+    return [f"{base}_VV.tif", f"{base}.iso.xml", f"{base}.h5"]
+
+
+def _sample_one_bundled_granule(monkeypatch, family: str):
+    monkeypatch.setattr(
+        "vzc.cmr._sample._fetch_with_retry",
+        lambda concept_id, offset, *, sort_key, bin_index: make_fake_granule(
+            "G1", urls=_opera_like_links
+        ),
+    )
+    coll = {
+        "concept_id": "C1",
+        "time_start": None,
+        "time_end": None,
+        "num_granules": 1,
+        "format_family": family,
+    }
+    (granule,) = sample_one_collection(coll, n_bins=1)
+    return granule
+
+
+def test_sample_takes_the_link_that_matches_the_collections_format(monkeypatch):
+    granule = _sample_one_bundled_granule(monkeypatch, "HDF5")
+    assert granule.s3_url == "s3://b/G1.h5"
+    assert granule.https_url == "https://ex/G1.h5"
+
+
+def test_sample_takes_the_first_link_when_none_matches_the_format(monkeypatch):
+    granule = _sample_one_bundled_granule(monkeypatch, "HDF4")
+    assert granule.s3_url == "s3://b/G1_VV.tif"
+
+
+def test_netcdf4_and_hdf5_links_match_either_family(monkeypatch):
+    """netCDF-4 files are HDF5 files; collections declare either name."""
+    granule = _sample_one_bundled_granule(monkeypatch, "NetCDF4")
+    assert granule.s3_url == "s3://b/G1.h5"
+
+
+def test_sample_keeps_the_granule_count_it_looked_up(tmp_state_path, monkeypatch):
+    """discover does not ask CMR for granule counts; sample does, and the
+    report weights collections by them."""
+    monkeypatch.chdir(tmp_state_path.parent.parent)
+    collection = make_collection("C1")
+    collection.num_granules = None
+    save_state(make_state(collections=[collection]), tmp_state_path)
+    monkeypatch.setattr("vzc.cmr._sample._hits", lambda concept_id: 1234)
+    monkeypatch.setattr(
+        "vzc.cmr._sample._fetch_with_retry",
+        lambda concept_id, offset, *, sort_key, bin_index: make_fake_granule("G"),
+    )
+
+    sample(n_bins=2)
+
+    assert load_state(tmp_state_path).collections[0].num_granules == 1234
