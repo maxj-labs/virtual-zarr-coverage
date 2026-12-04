@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 import threading
 import time
 import traceback
@@ -348,17 +349,37 @@ def attempt_one(
         return result
 
     result.parser = type(parser).__name__
-    if family in FSSPEC_FAMILIES and isinstance(store, ReadOnlyCacheStore):
-        # fsspec cannot read through the cache store, so point the parser at
-        # the cached file itself. The references it writes are then local,
-        # which is all the survey needs from them.
+    scratch: tempfile.TemporaryDirectory[str] | None = None
+    if family in FSSPEC_FAMILIES:
+        # These parsers open the file with fsspec and read it in many small
+        # requests. They are given a local file instead: the cached one in
+        # external mode, or a copy fetched whole from the live store. In
+        # region the whole-file fetch takes about a second, where parsing
+        # one MOD09GA granule through S3 took 54 s and another passed 180 s.
+        # The references the parser writes are then local paths, which is
+        # all the survey needs from them.
         from urllib.parse import urlparse
 
         from obstore.store import LocalStore
 
-        cached = store.cached_file(urlparse(url).path.lstrip("/"))
-        url = cached.as_uri()
-        store = LocalStore(prefix=str(cached.parent))
+        path = urlparse(url).path.lstrip("/")
+        if isinstance(store, ReadOnlyCacheStore):
+            local = store.cached_file(path)
+        else:
+            scratch = tempfile.TemporaryDirectory(prefix="vzc-")
+            local = Path(scratch.name) / (Path(path).name or "granule")
+            try:
+                with local.open("wb") as f:
+                    for chunk in store.get(path).stream(min_chunk_size=8 * 1024 * 1024):
+                        f.write(bytes(chunk))
+            except BaseException as exc:
+                scratch.cleanup()
+                result.parse_error_type = type(exc).__name__
+                result.parse_error_message = _truncate(str(exc), 2048)
+                result.parse_error_traceback = _truncate(traceback.format_exc(), 4096)
+                return result
+        url = local.as_uri()
+        store = LocalStore(prefix=str(local.parent))
     registry = _build_registry(store, url)
 
     # Shared state written by the worker thread only.
@@ -538,6 +559,8 @@ def attempt_one(
             result.read_checked = False
             result.read_error = _truncate(f"{type(exc).__name__}: {exc}", 2048)
 
+    if scratch is not None:
+        scratch.cleanup()
     return result
 
 

@@ -177,7 +177,7 @@ def _attempt_with_dataset(monkeypatch, dataset, datatree=None):
         "vzc.pipeline._attempt._build_registry", lambda store, url: object()
     )
     return attempt_one(
-        url="s3://bucket/a.hdf", family=FormatFamily.HDF4, store=object(), timeout_s=5
+        url="s3://bucket/a.nc", family=FormatFamily.NETCDF4, store=object(), timeout_s=5
     )
 
 
@@ -1112,3 +1112,85 @@ def test_pending_granules_carry_their_collections_endpoint(tmp_path):
     assert row["s3_credentials_endpoint"] == (
         "https://archive.swot.example/s3credentials"
     )
+
+
+# --- HDF4 from a live store: fetch whole, then parse locally -----------------
+
+
+class _LiveStore:
+    """A store that serves one object's bytes, like an S3Store would."""
+
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+        self.requested: list[str] = []
+
+    def get(self, path):
+        self.requested.append(path)
+        payload = self.payload
+
+        class Result:
+            def stream(self, min_chunk_size=None):
+                yield payload[:4]
+                yield payload[4:]
+
+        return Result()
+
+
+def test_hdf4_from_a_live_store_is_fetched_whole_and_parsed_locally(monkeypatch):
+    """The HDF4 parser makes many small requests; one MOD09GA granule took
+    54 s through S3 and another passed 180 s. A whole-file fetch in region
+    takes about a second."""
+    seen = {}
+
+    def parser(url, registry):
+        from urllib.parse import urlparse
+
+        local = urlparse(url).path
+        seen["url"] = url
+        seen["bytes"] = open(local, "rb").read()
+        seen["path"] = local
+        return MagicMock(name="ManifestStore")
+
+    monkeypatch.setattr(
+        "vzc.pipeline._attempt.dispatch_parser", lambda family, **_: parser
+    )
+    store = _LiveStore(b"HDF4 bytes here")
+
+    result = attempt_one(
+        url="s3://bucket/dir/a.hdf", family=FormatFamily.HDF4, store=store, timeout_s=5
+    )
+
+    assert store.requested == ["dir/a.hdf"]
+    assert seen["url"].startswith("file://")
+    assert seen["bytes"] == b"HDF4 bytes here"
+    assert result.parse_success is True
+    assert not os.path.exists(seen["path"]), "the local copy is removed afterwards"
+
+
+def test_a_failed_whole_file_fetch_is_recorded_as_a_parse_failure(monkeypatch):
+    class Refusing:
+        def get(self, path):
+            raise PermissionError("403 Forbidden")
+
+    monkeypatch.setattr(
+        "vzc.pipeline._attempt.dispatch_parser", lambda family, **_: MagicMock()
+    )
+    result = attempt_one(
+        url="s3://bucket/a.hdf", family=FormatFamily.HDF4, store=Refusing(), timeout_s=5
+    )
+    assert result.parse_success is False
+    assert result.parse_error_type == "PermissionError"
+    assert "403" in result.parse_error_message
+
+
+def test_other_formats_from_a_live_store_are_not_fetched_whole(monkeypatch):
+    store = _LiveStore(b"x")
+    calls = _recording_parser(monkeypatch, MagicMock(name="ManifestStore"))
+    monkeypatch.setattr(
+        "vzc.pipeline._attempt._build_registry", lambda store, url: object()
+    )
+    attempt_one(
+        url="s3://bucket/a.nc", family=FormatFamily.NETCDF4, store=store, timeout_s=5
+    )
+    assert store.requested == []
+    assert calls["url"] == "s3://bucket/a.nc"
