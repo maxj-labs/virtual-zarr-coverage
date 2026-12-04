@@ -2,15 +2,16 @@
 
 Tracks which cloud-hosted NASA CMR collections can be read as one virtual Zarr store today, and what each of the rest would need, so NASA program managers, DAAC operators and VirtualiZarr maintainers can see at a glance where the archive stands and which piece of work would unlock the most data.
 
-## Will this be useful for me?
+## What it answers
 
 A virtual Zarr store presents a collection's existing files as one array, without copying or rewriting them. Whether that works for a given collection depends on how its files were written. This survey opens a sample of granules from each collection and reports what it finds.
 
-- **You manage or fund NASA data work.** You get a count of collections that are ready, a count that are one feature away, and the granules behind each. The feature table is a ranked list of what to build next.
-- **You run a DAAC.** You get one row per collection: whether it is ready, and if not, exactly what stands in the way, such as a codec that changed in 2020 or time units that differ per file.
-- **You maintain VirtualiZarr, Zarr or Icechunk.** You get every reader failure and every difference between granules, by format, with a script that reproduces each one.
+- **Which collections can be read as one virtual Zarr store today?** Each collection gets a readiness, from "ready as is" to "blocked on a feature", and the report counts them in collections and in granules.
+- **What would unlock the most data?** Every missing capability is listed with the collections that need it and the collections for which it is the only thing missing. That table is a ranked list of what to build next.
+- **What exactly is in the way for one collection?** Each collection has a row naming what it requires, such as a codec that changed in 2020 or time units that differ per file, with the granules on each side of the difference.
+- **What does a reader library need to fix?** Every reader failure is grouped by format and by what the parser lacks, with a script that reproduces it.
 
-It is probably not what you want if your question is how fast or how costly access is, which virtual stores already exist, or whether a product's values are scientifically right.
+It does not answer how fast or how costly access is, which virtual stores already exist, or whether a product's values are scientifically right.
 
 ## What it tells you
 
