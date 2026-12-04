@@ -400,3 +400,25 @@ def test_a_reader_gap_blocks_and_can_be_the_one_thing_missing():
     assert readiness([feature]) is Readiness.BLOCKED
     (count,) = count_features({"C1": [feature]})
     assert count.only_one_missing == ["C1"]
+
+
+def test_an_ambiguous_join_axis_is_not_assessed_even_with_other_findings():
+    """Daymet: two sampled granules from different regions and variables. A
+    silent difference was found, but the granules were never lined up."""
+    cube = CubabilityResult(
+        CubabilityVerdict.INCONCLUSIVE,
+        reason="ambiguous concat dim: ['x', 'y']",
+        differences=[
+            Difference(DifferenceKind.VARIABLES_DIFFER, "(variable set)", "x")
+        ],
+        remedy_tier=hardest_tier(
+            [Difference(DifferenceKind.VARIABLES_DIFFER, "(variable set)", "x")]
+        ),
+        kinds_checked=frozenset({DifferenceKind.VARIABLES_DIFFER}),
+    )
+    features = _features(cube)
+    assert _keys(features) == [
+        "difference:VARIABLES_DIFFER",
+        "assess:join-ambiguous-axis",
+    ]
+    assert readiness(features) is Readiness.NOT_ASSESSED

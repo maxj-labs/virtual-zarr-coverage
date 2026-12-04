@@ -24,6 +24,7 @@ from vzc.state._io import (
     save_state,
     upsert_granules,
 )
+from vzc.core.formats import FormatFamily, classify_format
 from vzc.core.types import SampleCollection
 
 
@@ -44,9 +45,45 @@ def _first_url(g: DataGranule, *, access: str) -> str | None:
     return None
 
 
-def _extract_urls(g: DataGranule) -> tuple[str | None, str | None]:
+_HDF5_FAMILIES = {FormatFamily.NETCDF4, FormatFamily.HDF5}
+
+
+def _matching_url(g: DataGranule, *, access: str, family: str | None) -> str | None:
+    """The granule's data link for `access`, preferring one in the collection's format.
+
+    A granule can list several files (OPERA RTC lists GeoTIFFs, an XML record
+    and an HDF5 file). The first link is not always the data file the
+    collection declares, and handing a GeoTIFF to the HDF5 parser reports a
+    broken file where there is none. A link whose extension maps to the
+    collection's format family is taken when there is one; netCDF-4 and HDF5
+    count as the same family, since netCDF-4 files are HDF5 files. Otherwise
+    the first link is used, as before.
+    """
+    links = list(g.data_links(access=access) or [])
+    if not links:
+        return None
+    try:
+        wanted = FormatFamily(family) if family else None
+    except ValueError:
+        wanted = None
+    if wanted is not None:
+        for link in links:
+            found = classify_format(None, link)
+            if found is wanted or (
+                found in _HDF5_FAMILIES and wanted in _HDF5_FAMILIES
+            ):
+                return link
+    return links[0]
+
+
+def _extract_urls(
+    g: DataGranule, family: str | None = None
+) -> tuple[str | None, str | None]:
     """Return ``(s3_url, https_url)`` for the granule, regardless of run mode."""
-    return _first_url(g, access="direct"), _first_url(g, access="external")
+    return (
+        _matching_url(g, access="direct", family=family),
+        _matching_url(g, access="external", family=family),
+    )
 
 
 def _granule_format(g: DataGranule) -> str | None:
@@ -220,7 +257,7 @@ def sample_one_collection(
         )
         if g is None:
             continue
-        s3_url, https_url = _extract_urls(g)
+        s3_url, https_url = _extract_urls(g, coll.get("format_family"))
         rows.append(
             GranuleRow(
                 collection_concept_id=concept_id,
@@ -249,6 +286,7 @@ def _sample_collection_view(coll: CollectionRow) -> SampleCollection:
         daac=coll.daac,
         skip_reason=coll.skip_reason,
         has_cloud_opendap=coll.has_cloud_opendap,
+        format_family=coll.format_family,
     )
 
 
@@ -287,6 +325,10 @@ def sample(*, n_bins: int = 5) -> int:
             coll.concept_id,
             coll.daac or coll.provider or "?",
         )
+        if coll.num_granules is None and rows:
+            # discover does not ask CMR for granule counts; the sampler just
+            # did. Keep it: the report weights collections by it.
+            coll.num_granules = rows[0].n_total_at_sample or None
         new_granules.extend(rows)
         total += len(rows)
 

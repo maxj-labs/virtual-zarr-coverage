@@ -80,6 +80,11 @@ from vzc.core.taxonomy import Bucket, classify
             Bucket.NON_NUMERIC_ATTRIBUTE,
         ),
         ("AssertionError", "", Bucket.PARSER_ASSERTION),
+        (
+            "OSError",
+            "Unable to synchronously open file (file signature not found)",
+            Bucket.CANT_OPEN_FILE,
+        ),
         # A KeyError for anything else stays unclassified.
         ("KeyError", "'science'", Bucket.OTHER),
     ],

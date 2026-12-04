@@ -84,6 +84,8 @@ This charges every run for moving the whole granule. Outside AWS that is what ha
 
 In region, `--access direct` does something else: the parser reads only the parts of a file it asks for, in many small requests. That moves less data, but it is not always faster. Measured on the same JupyterHub, parsing through the store took about 0.5 s for a 28 MB IMERG granule, close to what this model gives, and about 20 s for a 505 MB MERRA-2 granule, where fetching the whole file and parsing it locally would take about 6 s. Two collections are too few to model from: if every granule took 0.5 s the full N=5 run would be 4 hours, and if every one took 20 s it would be 160. The tables below use transfer plus local parse, which sits between the two and is what a run would cost if it fetched each granule whole.
 
+A first run in region agrees with that. With `--access direct`, 20 granules from ten collections (netCDF-4, HDF5, HDF4 and GeoTIFF, from seven DAACs) took 80 seconds in all, 4.0 s per granule. At that rate the full N=5 run of about 29,000 granules is 32 hours, against the 26 the tables give.
+
 In region, one request stream and parallel 8 MB ranges gave the same rate, so the limit was the machine's network and not S3. A machine with more network would move data faster.
 
 ## In us-west-2
@@ -266,6 +268,7 @@ Spot machines are listed at a little under 40% of the on-demand rate, and Arm La
 | Transfer rate outside AWS, 4.5 MB/s | Four granules of 33 to 84 MB fetched from one workstation | One connection on one day. A second test a day later gave 8 to 13 MB/s, so the outside-AWS hours may be half what the tables show. Scale them by your own rate. |
 | Transfer rate in region, 97 MB/s | Two 505 MB and two 28 MB granules read from a JupyterHub in us-west-2 on 2026-12-04, as one stream and as parallel 8 MB ranges | Four files from one provider on one machine. Both methods gave 96 to 99 MB/s once warm, which points to the machine's network as the limit. The Lambda figures assume a function gets the same rate, which has not been measured. |
 | Parse time through the store in region, 0.5 s and about 20 s | The same four granules | Not used in the tables; see [How time is estimated](#how-time-is-estimated). |
+| Whole-run rate in region, 4.0 s per granule | One `attempt --access direct` run of 20 granules from ten collections on the same JupyterHub | A check on the tables, not an input to them. Ten collections chosen to cover every access path, so not a typical mix. |
 | Read-check time, 0.13 s per MB | Two granules | Indicative only. |
 | Lambda start-up, 5 s; memory, 2 GB | Assumed | Not measured. Start-up decides how much more per-granule functions cost than per-collection ones. |
 | Lambda limits: 15 minutes, 10 GB scratch disk, 1,000 at once | AWS's published quotas | The concurrency limit is adjustable and lower for new accounts. |

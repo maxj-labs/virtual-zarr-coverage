@@ -105,7 +105,10 @@ _RULES: list[tuple[re.Pattern | None, re.Pattern | None, Bucket]] = [
     ),
     (
         None,
-        re.compile(r"not a valid netCDF|valid HDF5|signature of", re.I),
+        re.compile(
+            r"not a valid netCDF|valid HDF5|signature of|file signature not found",
+            re.I,
+        ),
         Bucket.CANT_OPEN_FILE,
     ),
     # Shortfalls seen running the HDF4 parser over NASA HDF4 granules. They
