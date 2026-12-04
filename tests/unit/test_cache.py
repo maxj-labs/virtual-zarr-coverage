@@ -208,7 +208,7 @@ def test_store_cache_gives_fsspec_the_same_s3_credentials(monkeypatch):
     monkeypatch.setattr(
         cache._s3,
         "_get_creds",
-        lambda provider: {
+        lambda provider, credentials_endpoint=None: {
             "accessKeyId": "AKIA",
             "secretAccessKey": "secret",
             "sessionToken": "token",
