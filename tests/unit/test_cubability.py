@@ -299,14 +299,13 @@ def test_cf_fill_value_difference_is_a_packing_difference():
     assert _kinds(check_cubability(fps)) == [DifferenceKind.PACKING_DIFFERS]
 
 
-def test_data_variable_units_difference_has_no_known_route():
+def test_data_variable_units_difference_is_silent():
     fps = _pair()
     fps[0]["data_vars"]["temp"]["decode_attrs"] = {"units": "K"}
     fps[1]["data_vars"]["temp"]["decode_attrs"] = {"units": "degC"}
     r = check_cubability(fps)
     assert _kinds(r) == [DifferenceKind.UNITS_DIFFER]
     assert r.differences[0].silent is True
-    assert r.remedy_tier is RemedyTier.NO_KNOWN_ROUTE
 
 
 def test_storage_fill_value_difference_is_silent():
@@ -628,3 +627,104 @@ def test_a_difference_names_the_granules_on_each_side():
 def test_details_are_unchanged_without_labels():
     r = check_cubability(_pair(codecs=("Zstd",)))
     assert r.differences[0].detail.endswith("('Zstd',)\"]")
+
+
+# --- Units differences: a category for expert review ------------------------
+
+
+def _units_pair(first: dict, second: dict, **attrs):
+    fps = [
+        _fp(time_hash="a", time_min=0, time_max=9),
+        _fp(time_hash="b", time_min=10, time_max=19),
+        _fp(time_hash="c", time_min=20, time_max=29),
+    ]
+    for fp, decode in zip(fps, (first, first, second)):
+        fp["data_vars"]["temp"]["decode_attrs"] = dict(decode)
+    for key, values in attrs.items():
+        for fp, value in zip(fps, values):
+            fp["data_vars"]["temp"].setdefault("descriptive_attrs", {})[key] = value
+    return fps
+
+
+def test_units_difference_is_for_review_not_a_dead_end():
+    r = check_cubability(_units_pair({"units": "K"}, {"units": "degC"}))
+    assert _kinds(r) == [DifferenceKind.UNITS_DIFFER]
+    assert r.differences[0].tier is RemedyTier.NEEDS_REVIEW
+    assert r.remedy_tier is RemedyTier.NEEDS_REVIEW
+    assert r.verdict is CubabilityVerdict.FEASIBLE
+
+
+def test_needs_review_ranks_above_a_build_option_and_below_a_prototype():
+    order = list(RemedyTier)
+    assert (
+        order.index(RemedyTier.BUILD_OPTION)
+        < order.index(RemedyTier.NEEDS_REVIEW)
+        < order.index(RemedyTier.PROTOTYPE)
+    )
+
+
+def test_units_evidence_says_which_granules_state_which_units():
+    fps = _units_pair({"units": "K"}, {"units": "degC"})
+    r = check_cubability(fps, labels=["G-2019", "G-2020", "G-2021"])
+    evidence = r.differences[0].evidence
+    assert evidence["variable"] == "temp"
+    assert evidence["role"] == "data variable"
+    assert [(s["units"], s["granules"]) for s in evidence["sides"]] == [
+        ("K", ["G-2019", "G-2020"]),
+        ("degC", ["G-2021"]),
+    ]
+
+
+def test_units_evidence_carries_what_an_expert_needs_to_judge_it():
+    """Names say what the variable is; packing says whether the numbers moved."""
+    fps = _units_pair(
+        {"units": "fraction", "scale_factor": "0.01"},
+        {"units": "percent", "scale_factor": "1.0"},
+        long_name=["sea ice fraction", "sea ice fraction", "sea ice percent"],
+        standard_name=["sea_ice_area_fraction"] * 3,
+        valid_max=["1.0", "1.0", "100.0"],
+    )
+    (units,) = [
+        d
+        for d in check_cubability(fps).differences
+        if d.kind is DifferenceKind.UNITS_DIFFER
+    ]
+    sides = units.evidence["sides"]
+    assert sides[0]["long_name"] == ["sea ice fraction"]
+    assert sides[1]["long_name"] == ["sea ice percent"]
+    assert sides[0]["standard_name"] == ["sea_ice_area_fraction"]
+    assert sides[0]["valid_max"] == ["1.0"]
+    assert sides[1]["valid_max"] == ["100.0"]
+    assert sides[0]["scale_factor"] == ["0.01"]
+    assert sides[1]["scale_factor"] == ["1.0"]
+    assert sides[0]["dtype"] == ["float32"]
+
+
+def test_units_evidence_flags_a_difference_of_spelling_only():
+    spelled = check_cubability(_units_pair({"units": "mg m^-3"}, {"units": "MG M^-3"}))
+    real = check_cubability(_units_pair({"units": "K"}, {"units": "degC"}))
+    assert spelled.differences[0].evidence["spelling_only"] is True
+    assert real.differences[0].evidence["spelling_only"] is False
+
+
+def test_units_evidence_numbers_granules_when_no_labels_are_given():
+    r = check_cubability(_units_pair({"units": "K"}, {"units": "degC"}))
+    sides = r.differences[0].evidence["sides"]
+    assert sides[0]["granules"] == ["granule 1", "granule 2"]
+    assert sides[1]["granules"] == ["granule 3"]
+
+
+def test_coordinate_units_difference_is_marked_as_a_coordinate():
+    fps = _pair()
+    fps[0]["coords"]["lat"]["decode_attrs"] = {"units": "degrees_north"}
+    fps[1]["coords"]["lat"]["decode_attrs"] = {"units": "degree_north"}
+    for fp in fps:
+        for entry in [*fp["data_vars"].values(), *fp["coords"].values()]:
+            entry.setdefault("decode_attrs", {})
+    r = check_cubability(fps)
+    assert r.differences[0].evidence["role"] == "coordinate"
+
+
+def test_other_kinds_carry_no_evidence():
+    r = check_cubability(_pair(codecs=("Zstd",)))
+    assert r.differences[0].evidence is None

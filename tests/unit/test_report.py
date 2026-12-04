@@ -939,3 +939,84 @@ def test_report_has_no_read_validation_section_when_none_were_run():
     from vzc.render._markdown import render_report
 
     assert "## Read validation" not in render_report([], {}, {}, {}, [], [])
+
+
+# --- Units differences for review -------------------------------------------
+
+
+def _units_report() -> str:
+    from vzc.pipeline._cubability import (
+        CubabilityResult,
+        CubabilityVerdict,
+        Difference,
+        DifferenceKind,
+        RemedyTier,
+    )
+    from vzc.render._markdown import render_report
+
+    evidence = {
+        "variable": "sea_ice_fraction",
+        "role": "data variable",
+        "spelling_only": False,
+        "sides": [
+            {
+                "units": "fraction (between 0 and 1)",
+                "granules": ["G-2002", "G-2010"],
+                "long_name": ["sea ice area fraction"],
+                "standard_name": ["sea_ice_area_fraction"],
+                "scale_factor": ["0.01"],
+                "valid_max": ["100"],
+                "dtype": ["int8"],
+            },
+            {
+                "units": "1",
+                "granules": ["G-2024"],
+                "long_name": ["sea ice area fraction"],
+                "standard_name": ["sea_ice_area_fraction"],
+                "scale_factor": ["0.01"],
+                "valid_max": ["100"],
+                "dtype": ["int8"],
+            },
+        ],
+    }
+    cube_results = {
+        "C_UNITS": CubabilityResult(
+            CubabilityVerdict.FEASIBLE,
+            concat_dim="time",
+            differences=[
+                Difference(
+                    DifferenceKind.UNITS_DIFFER,
+                    "sea_ice_fraction",
+                    "sea_ice_fraction has different units",
+                    evidence,
+                )
+            ],
+            remedy_tier=RemedyTier.NEEDS_REVIEW,
+        )
+    }
+    return render_report([], {}, {}, cube_results, [], [])
+
+
+def test_report_lists_units_differences_for_review():
+    text = _units_report()
+    assert "### Units differences for review" in text
+    row = _table_row(text, "C_UNITS")
+    assert "sea_ice_fraction" in row
+    assert "`fraction (between 0 and 1)` (G-2002, G-2010)" in row
+    assert "`1` (G-2024)" in row
+
+
+def test_units_review_row_shows_names_and_whether_packing_moved():
+    row = _table_row(_units_report(), "C_UNITS")
+    assert "sea ice area fraction" in row
+    assert "sea_ice_area_fraction" in row
+    assert "same scale_factor" in row
+
+
+def test_report_counts_collections_needing_review():
+    text = _units_report()
+    assert _table_row(text, "NEEDS_REVIEW").split("|")[2].strip() == "1"
+
+
+def test_report_has_no_units_section_without_units_differences():
+    assert "### Units differences for review" not in _difference_report()
