@@ -416,9 +416,12 @@ Two modes are supported end-to-end. `--access` plumbs through `sample` (which UR
 
 - Granule URLs are S3 (`s3://bucket/key`), from `DataGranule.data_links(access="direct")`.
 - Requires AWS compute in `us-west-2` (NASA S3 direct access is region-locked).
-- Store: `obstore.store.S3Store`, one per credentials source and bucket.
-- Credentials are minted from the collection's own S3 credentials endpoint, which `discover` reads from CMR (`DirectDistributionInformation.S3CredentialsAPIEndpoint`) and keeps on the collection row. That endpoint is per collection, not per provider: POCLOUD's 50 SWOT collections, ASF's Sentinel-1 and NISAR collections and some OB_CLOUD collections sit behind endpoints other than their provider's default, and credentials from the default are refused there with a 403. When a collection has no endpoint in CMR, credentials come from the provider's default via `earthaccess.get_s3_credentials(provider=...)`. Either way they are cached with a 50-minute TTL (EDL expires them at 60 minutes), and on expiry the cached stores for that source are invalidated before a new credential is minted.
-- The script `investigate` generates still asks for credentials by provider, so for those collections it needs the endpoint put in by hand.
+- Store: `obstore.store.S3Store`, one per credentials endpoint and bucket.
+- Earthdata Login and temporary S3 credentials are handled by [`earthaccess-auth`](https://github.com/earthaccess-dev/earthaccess-auth). Each store is given a credential provider, not credentials: obstore calls it again when they expire, and the package's manager caches them per endpoint and re-fetches shortly before expiry. The survey keeps no TTL logic of its own.
+- What the survey decides is *which* endpoint issues credentials for a bucket. That is a property of the bucket, not of the CMR provider: POCLOUD's 50 SWOT collections, ASF's Sentinel-1 and NISAR collections and some OB_CLOUD collections sit behind endpoints other than their provider's default, and credentials from the default are refused there with a 403. `DAACStoreCache.resolve_endpoint` takes the endpoint, in order, from the collection's own CMR record (`DirectDistributionInformation.S3CredentialsAPIEndpoint`, which `discover` keeps on the collection row), from `earthaccess-auth`'s registry of known buckets, and from the provider's default.
+- Credentials are requested once when a store is first asked for, so a refusal (credentials not issued, a EULA not accepted) is recorded as `AUTH_UNAVAILABLE` and not as an opaque error from inside a parser.
+- The script `investigate` generates builds its S3 store through the same `DAACStoreCache`, so it asks the same endpoint the survey did.
+- `earthaccess` is still used for CMR searches (`discover`, `sample`).
 - **Forbidden abort:** if five consecutive attempts in direct mode classify as `Bucket.FORBIDDEN` (403 / AccessDenied), the run aborts with a message suggesting `--access external` and reminding the user that sampled URLs differ between modes and must be regenerated. This catches the common "running outside us-west-2" footgun fast.
 
 ### `external`

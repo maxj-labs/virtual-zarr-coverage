@@ -1057,7 +1057,7 @@ def test_a_granule_attempt_asks_for_its_collections_credentials(monkeypatch):
             asked["store"] = credentials_endpoint
             return object()
 
-        def fsspec_s3_options(self, provider, credentials_endpoint=None):
+        def fsspec_s3_options(self, provider, credentials_endpoint=None, url=None):
             asked["fsspec"] = credentials_endpoint
             return None
 
