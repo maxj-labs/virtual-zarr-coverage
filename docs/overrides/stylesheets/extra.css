@@ -103,6 +103,11 @@ h6 {
   max-width: none;
   font-variant-numeric: tabular-nums;
 }
+#cost-explorer figcaption small {
+  display: block;
+  font-size: 0.65rem;
+  color: var(--md-default-fg-color--light);
+}
 #cost-explorer svg {
   width: 100%;
   height: auto;

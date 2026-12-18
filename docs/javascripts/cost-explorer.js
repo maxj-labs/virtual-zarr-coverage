@@ -57,6 +57,9 @@
       var hFast = c.gran[i] * DIRECT_S_FAST / 3600, hSlow = c.gran[i] * DIRECT_S_SLOW / 3600;
       out.hours = { lo: Math.min(h[0], hFast), mid: h[1], hi: Math.max(h[2], hSlow) };
       out.run = { lo: out.hours.lo * VM_PER_H, mid: h[1] * VM_PER_H, hi: out.hours.hi * VM_PER_H };
+      out.size = c.gb[1][i];
+      out.runParts = [["machine time", h[1] * VM_PER_H]];
+      out.provideParts = [["storage tier, upper limit", c.gb[1][i] * TIER_ARCHIVE_INSTANT], ["S3 requests", c.gets[1][i] * GET_EACH]];
       out.provide = {
         lo: c.gets[0][i] * GET_EACH,
         mid: c.gets[1][i] * GET_EACH + c.gb[1][i] * TIER_ARCHIVE_INSTANT,
@@ -71,6 +74,9 @@
       out.hours = { lo: lo[0], mid: mid[0], hi: hi[0] };
       out.run = { lo: lo[1], mid: mid[1], hi: hi[1] };
       var req = c.gran[i] * GET_EACH;
+      out.size = c.gb[1][i];
+      out.runParts = [["disk for downloads", mid[1] - mid[0] * VM_PER_H], ["machine time", mid[0] * VM_PER_H]];
+      out.provideParts = [["data transfer", egress(c.gb[1][i])], ["storage tier, upper limit", c.gb[1][i] * TIER_ARCHIVE_INSTANT], ["S3 requests", req]];
       out.provide = {
         lo: c.gb[0][i] * EGRESS_MARGINAL + req,
         mid: egress(c.gb[1][i]) + req + c.gb[1][i] * TIER_ARCHIVE_INSTANT,
@@ -84,6 +90,13 @@
     if (x < 0.01) return "<$0.01";
     if (x < 10) return "$" + x.toFixed(2);
     return "$" + Math.round(x).toLocaleString("en-US");
+  }
+  function size(gb) {
+    if (gb < 1000) return (gb < 10 ? gb.toFixed(1) : Math.round(gb)) + " GB";
+    return (gb < 10000 ? (gb / 1000).toFixed(1) : Math.round(gb / 1000).toLocaleString("en-US")) + " TB";
+  }
+  function parts(list) {
+    return list.map(function (p) { return money(p[1]) + " " + p[0]; }).join(" + ");
   }
   function count(x) { return Math.round(x).toLocaleString("en-US"); }
 
@@ -162,9 +175,9 @@
       '</div>' +
       '<p class="vzc-summary" aria-live="polite"></p>' +
       '<div class="vzc-charts">' +
-      '<figure class="vzc-run"><figcaption><strong>Cost to run</strong> <span data-out="run"></span></figcaption>' +
+      '<figure class="vzc-run"><figcaption><strong>Cost to run</strong> <span data-out="run"></span><small data-out="runParts"></small></figcaption>' +
       '<svg viewBox="0 0 ' + WIDTH + ' ' + HEIGHT + '" role="img" aria-label="Cost to the executor against the number of collections included"></svg></figure>' +
-      '<figure class="vzc-provide"><figcaption><strong>Cost to the data provider</strong> <span data-out="provide"></span></figcaption>' +
+      '<figure class="vzc-provide"><figcaption><strong>Cost to the data provider</strong> <span data-out="provide"></span><small data-out="provideParts"></small></figcaption>' +
       '<svg viewBox="0 0 ' + WIDTH + ' ' + HEIGHT + '" role="img" aria-label="Cost to the data provider against the number of collections included"></svg></figure>' +
       '</div><div class="vzc-tip" hidden></div>';
     var q = function (sel) { return root.querySelector(sel); };
@@ -184,10 +197,11 @@
       nIn.setAttribute("aria-valuetext", state.n + " granules");
       q(".vzc-summary").textContent =
         count(state.k) + " collections with " + Math.round(100 * c.use[i] / c.use[total - 1]) + "% of recorded use. " +
-        count(c.gran[i]) + " granules opened.";
+        count(c.gran[i]) + " granules opened, " + size(est.size) + " in total.";
       charts.forEach(function (ch) {
         var e = est[ch[0]];
         q('[data-out="' + ch[0] + '"]').textContent = money(e.mid) + " (" + money(e.lo) + " to " + money(e.hi) + ")";
+        q('[data-out="' + ch[0] + 'Parts"]').textContent = parts(est[ch[0] + "Parts"]);
         ch[2] = drawChart(ch[1], ch[0], state, c, total);
       });
     }

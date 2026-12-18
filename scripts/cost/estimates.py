@@ -72,6 +72,11 @@ def outside(arr, n):
     )
 
 
+def terabytes(gb):
+    tb = gb / 1000
+    return f"{tb:.2f}" if tb < 10 else f"{tb:,.0f}"
+
+
 def dollars(x):
     if x < 10:
         return "<$0.01" if 0 < x < 0.01 else f"${x:,.2f}"
@@ -106,6 +111,7 @@ def main():
     known = sum(1 for r in arr if r["gb"] > 0)
     print(f"{len(arr):,} array collections; granule size known for {known:,}")
 
+    table("Terabytes opened", arr, scopes, in_region, "gb", terabytes)
     table("In region: executor", arr, scopes, in_region, "executor", dollars)
     table("In region: provider, requests", arr, scopes, in_region, "requests", dollars)
     table("In region: provider, storage tier", arr, scopes, in_region, "tier", dollars)
@@ -126,6 +132,16 @@ def main():
     )
     print(
         f"  outside AWS: executor {dollars(o['executor'])}, provider {dollars(o['transfer'] + o['tier'])}"
+    )
+
+    tb = i["gb"] / 1000
+    print("\nPer terabyte opened (all collections, N=5)")
+    print(
+        f"  in region: machine ${i['executor'] / tb:.2f}, requests ${i['requests'] / tb:.2f}, tier ${i['tier'] / tb:.0f}"
+    )
+    print(
+        f"  outside AWS: machine ${(o['executor'] - o['disk']) / tb:.2f}, disk ${o['disk'] / tb:.0f}, "
+        f"transfer ${o['transfer'] / tb:.0f}"
     )
 
     print("\nWith a 1 GB granule size limit")

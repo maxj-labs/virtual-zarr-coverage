@@ -12,6 +12,34 @@ Dollar figures use public list prices from December 2026 and a CMR inventory fro
 
 The model is for a run on one on-demand machine in us-west-2 that reads from the provider's bucket.
 
+### Cost per terabyte
+
+Almost all of the modeled cost is in proportion to one quantity: the terabytes of granules opened. To estimate a run, find its size and multiply by these rates.
+
+| Cost per terabyte opened | Paid by | In us-west-2 | Outside AWS |
+|---|---|---:|---:|
+| Machine time | Executor | $0.30 | $6 |
+| Disk for the downloads | Executor | none | $56 for all collections at `N=5`. It increases with the size of the run. |
+| S3 requests | Data provider | $0.05 | less than $0.01 |
+| Storage tier | Data provider | up to $36 | up to $36 |
+| Data transfer | Data provider | free | $90 |
+
+In us-west-2, the data provider pays about 100 times as much as the executor. The storage tier is almost all of that cost, and a read of part of a granule costs the same as a read of the full granule. See [Storage tier](#storage-tier).
+
+Terabytes opened:
+
+| Collections | N=2 | N=5 | N=10 | N=25 | N=100 |
+|---|---:|---:|---:|---:|---:|
+| Top 100 | 0.10 | 0.24 | 0.48 | 1.19 | 4.77 |
+| Top 500 | 0.35 | 0.87 | 1.74 | 4.32 | 17 |
+| Top 1,000 | 0.59 | 1.47 | 2.93 | 7.30 | 29 |
+| Top 2,000 | 1.43 | 3.56 | 7.10 | 18 | 70 |
+| All 6,022 | 3.64 | 8.20 | 15 | 35 | 118 |
+
+Example: all 6,022 collections at `N=5` open 8.2 TB. In us-west-2, the executor pays about 8.2 × $0.30 = $2.50, and the data provider pays up to 8.2 × $36 = $295. The model gives $2.65 and $296. The difference is the time to parse each granule, which does not depend on its size, and the S3 requests.
+
+The rest of this section gives the full model.
+
 ### Variables
 
 | Variable | Meaning | Source |
