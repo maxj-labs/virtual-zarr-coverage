@@ -9,12 +9,12 @@ DATA = Path(__file__).resolve().parent / "data" / "collections.csv"
 # Formats the survey reads.
 FAMILIES = ["netCDF", "HDF5", "HDF4", "GeoTIFF", "COG"]
 
-# Measured. See "Where the numbers come from" in docs/design/cost.md.
+# Measured. See "Constants" in docs/cost.md.
 PARSE_S = {"netCDF": 0.41, "HDF5": 0.41, "HDF4": 0.03, "GeoTIFF": 0.41, "COG": 0.41}
 IN_MBPS = 97.0  # inside us-west-2
 OUT_MBPS = 4.5  # outside AWS
 
-# List prices. See "Rates used" in docs/design/cost.md.
+# List prices. See "Constants" in docs/cost.md.
 VM_PER_H = 0.1008  # m7i.large on demand, us-west-2
 DISK_PER_GB_MONTH = 0.08  # gp3 block storage
 GET_PER_1000 = 0.0004  # S3 GET

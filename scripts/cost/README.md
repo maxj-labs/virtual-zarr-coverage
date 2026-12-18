@@ -1,10 +1,9 @@
 # Cost estimates
 
-These scripts produce the numbers in `docs/design/cost.md` and the data for the figure on that page. They use only the Python standard library.
+These scripts produce the numbers in `docs/cost.md` and the data for the figure on that page. They use only the Python standard library.
 
 ```
-python scripts/cost/estimates.py          # tables, and docs/design/assets/cost-data.json
-python scripts/cost/lambda_estimates.py   # one machine against Lambda functions
+python scripts/cost/estimates.py   # tables, and docs/assets/cost-data.json
 ```
 
 Rates and measured speeds are in `_inputs.py`. `docs/javascripts/cost-explorer.js` has its own copy of the rates. Change both together.
@@ -22,4 +21,4 @@ To update the input, get new copies of both files and run:
 python scripts/cost/join_inputs.py cmr_cloud_inventory.csv usage_metrics.json
 ```
 
-Then run the two scripts above and update the tables in `docs/design/cost.md`.
+Then run `estimates.py` and update the tables in `docs/cost.md`.

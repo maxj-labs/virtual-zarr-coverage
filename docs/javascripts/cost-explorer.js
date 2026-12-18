@@ -1,5 +1,5 @@
-// Interactive cost figure for docs/design/cost.md.
-// Reads docs/design/assets/cost-data.json (one entry per array collection,
+// Interactive cost figure for docs/cost.md.
+// Reads docs/assets/cost-data.json (one entry per array collection,
 // ranked by CMR recorded use) and applies the model described on that page.
 (function () {
   "use strict";
@@ -84,12 +84,6 @@
     if (x < 0.01) return "<$0.01";
     if (x < 10) return "$" + x.toFixed(2);
     return "$" + Math.round(x).toLocaleString("en-US");
-  }
-  function hoursText(x) {
-    if (x < 1) return Math.max(1, Math.round(x * 60)) + " min";
-    if (x < 10) return x.toFixed(1) + " h";
-    if (x < 72) return Math.round(x) + " h";
-    return Math.round(x / 24).toLocaleString("en-US") + " days";
   }
   function count(x) { return Math.round(x).toLocaleString("en-US"); }
 
@@ -190,8 +184,7 @@
       nIn.setAttribute("aria-valuetext", state.n + " granules");
       q(".vzc-summary").textContent =
         count(state.k) + " collections with " + Math.round(100 * c.use[i] / c.use[total - 1]) + "% of recorded use. " +
-        count(c.gran[i]) + " granules opened. " + hoursText(est.hours.mid) + " on one machine (" +
-        hoursText(est.hours.lo) + " to " + hoursText(est.hours.hi) + ").";
+        count(c.gran[i]) + " granules opened.";
       charts.forEach(function (ch) {
         var e = est[ch[0]];
         q('[data-out="' + ch[0] + '"]').textContent = money(e.mid) + " (" + money(e.lo) + " to " + money(e.hi) + ")";
@@ -231,13 +224,13 @@
     var root = document.getElementById("cost-explorer");
     if (!root || root.dataset.ready) return;
     root.dataset.ready = "1";
-    var url = new URL("../design/assets/cost-data.json", SCRIPT_URL);
+    var url = new URL("../assets/cost-data.json", SCRIPT_URL);
     dataPromise = dataPromise || fetch(url).then(function (r) {
       if (!r.ok) throw new Error(r.status);
       return r.json();
     });
     dataPromise.then(function (data) { build(root, data); }).catch(function () {
-      root.textContent = "The figure could not load its data. The tables below hold the same estimates.";
+      root.textContent = "The figure could not load its data. The tables on this page hold the same estimates.";
     });
   }
   // Material for MkDocs swaps pages without a reload; document$ fires on each.

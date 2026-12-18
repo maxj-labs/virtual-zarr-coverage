@@ -53,7 +53,7 @@ To test a new environment, use the ten collections in `config/smoke_collections.
 uv run vzc discover --short-names config/smoke_collections.csv
 ```
 
-In us-west-2, a run on all array-like collections with five granules per collection takes approximately 26 hours on one machine. Outside AWS, the same run downloads approximately 8 TB. Outside AWS, use the survey only for small runs. See [the cost of a run](https://nasa-impact.github.io/virtual-zarr-coverage/design/cost/).
+In us-west-2, a run on all array-like collections with five granules per collection costs the executor approximately $3 and the data provider up to approximately $300. Do not run large surveys outside us-west-2. See [Cost of running](https://nasa-impact.github.io/virtual-zarr-coverage/cost/).
 
 ## Documentation
 
@@ -63,7 +63,7 @@ The documentation site is at <https://nasa-impact.github.io/virtual-zarr-coverag
 - [Usage and run modes](https://nasa-impact.github.io/virtual-zarr-coverage/): the command for each phase, the `--access` modes, `--read-check`, overrides, how to reproduce one failure, and the granule cache.
 - [Glossary](https://nasa-impact.github.io/virtual-zarr-coverage/glossary/) and [failure taxonomy](https://nasa-impact.github.io/virtual-zarr-coverage/design/taxonomy/): definitions of terms and failure categories.
 - [Architecture](https://nasa-impact.github.io/virtual-zarr-coverage/design/architecture/): the design of the survey.
-- [Cost of a run](https://nasa-impact.github.io/virtual-zarr-coverage/design/cost/): hours and cost for different numbers of collections and granules.
+- [Cost of running](https://nasa-impact.github.io/virtual-zarr-coverage/cost/): the cost to the executor and to the data provider for different numbers of collections and granules.
 - [Contributing](https://nasa-impact.github.io/virtual-zarr-coverage/contributing/): development setup, tests, how to regenerate the committed figures, and how to extend the taxonomy.
 
 ## License

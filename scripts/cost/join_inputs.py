@@ -2,8 +2,7 @@
 
     python scripts/cost/join_inputs.py cmr_cloud_inventory.csv usage_metrics.json
 
-Writes scripts/cost/data/collections.csv, the input to estimates.py and
-lambda_estimates.py. See README.md for where the two source files come from.
+Writes scripts/cost/data/collections.csv, the input to estimates.py. See README.md for where the two source files come from.
 """
 
 import csv

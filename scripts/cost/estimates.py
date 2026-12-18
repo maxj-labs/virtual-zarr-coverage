@@ -1,9 +1,9 @@
-"""Print the tables in docs/design/cost.md and write the data for its figure.
+"""Print the tables in docs/cost.md and write the data for its figure.
 
     python scripts/cost/estimates.py
 
 Reads scripts/cost/data/collections.csv. Writes
-docs/design/assets/cost-data.json, which docs/javascripts/cost-explorer.js
+docs/assets/cost-data.json, which docs/javascripts/cost-explorer.js
 reads. The rates in that script must match _inputs.py.
 """
 
@@ -25,7 +25,7 @@ from _inputs import (
     load,
 )
 
-FIGURE_DATA = Path(__file__).resolve().parents[2] / "docs/design/assets/cost-data.json"
+FIGURE_DATA = Path(__file__).resolve().parents[2] / "docs/assets/cost-data.json"
 INVENTORY_DATE = "2026-11-05"
 NS = [2, 5, 10, 25, 100]
 MAX_N = max(NS)
@@ -72,10 +72,6 @@ def outside(arr, n):
     )
 
 
-def hours_text(x):
-    return f"{x:,.1f}" if x < 10 else f"{x:,.0f}"
-
-
 def dollars(x):
     if x < 10:
         return "<$0.01" if 0 < x < 0.01 else f"${x:,.2f}"
@@ -110,13 +106,9 @@ def main():
     known = sum(1 for r in arr if r["gb"] > 0)
     print(f"{len(arr):,} array collections; granule size known for {known:,}")
 
-    table("Granules opened", arr, scopes, in_region, "granules", lambda x: f"{x:,}")
-    table("In region: hours", arr, scopes, in_region, "hours", hours_text)
     table("In region: executor", arr, scopes, in_region, "executor", dollars)
     table("In region: provider, requests", arr, scopes, in_region, "requests", dollars)
     table("In region: provider, storage tier", arr, scopes, in_region, "tier", dollars)
-    table("Outside AWS: gigabytes", arr, scopes, outside, "gb", lambda x: f"{x:,.0f}")
-    table("Outside AWS: hours", arr, scopes, outside, "hours", hours_text)
     table("Outside AWS: executor", arr, scopes, outside, "executor", dollars)
     table(
         "Outside AWS: provider, data transfer",
@@ -127,26 +119,23 @@ def main():
         dollars,
     )
 
-    c = in_region(arr, 5)
+    i, o = in_region(arr, 5), outside(arr, 5)
+    print("\nAll collections, N=5")
     print(
-        f"\nIn region, all, N=5: parse {c['parse_h']:.1f} h, transfer {c['transfer_h']:.1f} h"
+        f"  in region: executor {dollars(i['executor'])}, provider {dollars(i['requests'] + i['tier'])}"
     )
-    c = outside(arr, 5)
     print(
-        f"Outside AWS, all, N=5: disk ${c['disk']:,.0f} of executor ${c['executor']:,.0f}; "
-        f"provider at $0.05 per GB: ${c['gb'] * 0.05:,.0f}"
+        f"  outside AWS: executor {dollars(o['executor'])}, provider {dollars(o['transfer'] + o['tier'])}"
     )
 
     print("\nWith a 1 GB granule size limit")
     for k in (100, 1000, len(arr)):
         kept = [r for r in arr[:k] if r["e"] <= 1]
         for n in (2, 5):
-            o, i = outside(kept, n), in_region(kept, n)
+            i, o = in_region(kept, n), outside(kept, n)
             print(
-                f"  top {k:,}, N={n}: {len(kept):,} collections kept; outside {o['gb']:,.0f} GB, "
-                f"{hours_text(o['hours'])} h, executor {dollars(o['executor'])}, "
-                f"transfer {dollars(o['transfer'])}, tier {dollars(o['tier'])}; "
-                f"in region {hours_text(i['hours'])} h"
+                f"  top {k:,}, N={n}: {len(kept):,} collections kept; tier {dollars(i['tier'])}; "
+                f"outside AWS: executor {dollars(o['executor'])}, transfer {dollars(o['transfer'])}"
             )
 
     write_figure_data(arr, quartiles)

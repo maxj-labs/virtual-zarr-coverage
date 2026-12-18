@@ -38,7 +38,7 @@ h6 {
   font-weight: bold;
 }
 
-/* Interactive cost figure (docs/design/cost.md, javascripts/cost-explorer.js) */
+/* Interactive cost figure (docs/cost.md, javascripts/cost-explorer.js) */
 #cost-explorer {
   --vzc-run: #257de0;
   --vzc-provide: #f47230;
