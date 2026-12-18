@@ -78,6 +78,9 @@ theme:
 extra_css:
   - overrides/stylesheets/extra.css
 
+extra_javascript:
+  - javascripts/cost-explorer.js
+
 plugins:
   - search
   - mkdocstrings:

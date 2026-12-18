@@ -37,3 +37,121 @@ h6 {
   font-size: 0.75rem;
   font-weight: bold;
 }
+
+/* Interactive cost figure (docs/design/cost.md, javascripts/cost-explorer.js) */
+#cost-explorer {
+  --vzc-run: #257de0;
+  --vzc-provide: #f47230;
+  position: relative;
+  margin: 1em 0;
+}
+[data-md-color-scheme="slate"] #cost-explorer {
+  --vzc-run: #338ced;
+  --vzc-provide: #e76624;
+}
+#cost-explorer .vzc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.6rem;
+  align-items: flex-end;
+}
+#cost-explorer .vzc-controls > label {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 11rem;
+  font-size: 0.7rem;
+}
+#cost-explorer .vzc-controls output {
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+}
+#cost-explorer .vzc-controls input[type="range"] {
+  width: 100%;
+  accent-color: var(--md-accent-fg-color);
+}
+#cost-explorer fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 0.7rem;
+}
+#cost-explorer fieldset label {
+  margin-right: 0.8rem;
+  white-space: nowrap;
+}
+#cost-explorer .vzc-summary {
+  font-size: 0.7rem;
+  color: var(--md-default-fg-color--light);
+  margin: 0.6rem 0 0;
+}
+#cost-explorer .vzc-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.8rem;
+}
+#cost-explorer figure {
+  margin: 0.6rem 0 0;
+  display: block;
+  text-align: left;
+  width: 100%;
+  max-width: none;
+}
+#cost-explorer figcaption {
+  font-size: 0.75rem;
+  font-style: normal;
+  margin: 0 0 0.2rem;
+  max-width: none;
+  font-variant-numeric: tabular-nums;
+}
+#cost-explorer svg {
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+#cost-explorer .vzc-tick {
+  font-size: 13px;
+  fill: var(--md-default-fg-color--light);
+}
+#cost-explorer .vzc-grid {
+  stroke: var(--md-default-fg-color--lightest);
+  stroke-width: 1;
+}
+#cost-explorer .vzc-rule {
+  stroke: var(--md-default-fg-color--lighter);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+#cost-explorer .vzc-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+#cost-explorer .vzc-band {
+  opacity: 0.18;
+}
+#cost-explorer .vzc-range {
+  stroke: var(--md-default-fg-color);
+  stroke-width: 1.5;
+}
+#cost-explorer .vzc-point {
+  stroke: var(--md-default-bg-color);
+  stroke-width: 2;
+}
+#cost-explorer .vzc-run .vzc-line { stroke: var(--vzc-run); }
+#cost-explorer .vzc-run .vzc-band,
+#cost-explorer .vzc-run .vzc-point { fill: var(--vzc-run); }
+#cost-explorer .vzc-provide .vzc-line { stroke: var(--vzc-provide); }
+#cost-explorer .vzc-provide .vzc-band,
+#cost-explorer .vzc-provide .vzc-point { fill: var(--vzc-provide); }
+#cost-explorer .vzc-tip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--md-default-fg-color);
+  color: var(--md-default-bg-color);
+  font-size: 0.65rem;
+  padding: 0.15rem 0.4rem;
+  border-radius: 0.2rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

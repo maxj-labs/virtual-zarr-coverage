@@ -546,7 +546,7 @@ def s3_archive_status(
     and ``DEEP_ARCHIVE_ACCESS``). An object in one cannot be read until it
     has been restored, which takes hours. A HEAD request shows the tier. It
     is used here because, unlike a read, it does not count as access: it
-    does not move the object to a dearer storage tier.
+    does not move the object to a more expensive storage tier.
 
     HEAD does not say which of the three *instant* tiers (frequent,
     infrequent, archive instant) an object is in; only the bucket owner's

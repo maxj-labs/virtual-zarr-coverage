@@ -260,7 +260,7 @@ def test_make_https_store_without_a_token_is_an_auth_failure(monkeypatch):
 #
 # S3 Intelligent-Tiering has two opt-in archive tiers. An object in one cannot
 # be read until it is restored, which takes hours. A HEAD request shows the
-# tier and, unlike a read, does not move the object to a dearer tier.
+# tier and, unlike a read, does not move the object to a more expensive tier.
 
 _OPTIONS = {"key": "k", "secret": "s", "token": "t"}
 
