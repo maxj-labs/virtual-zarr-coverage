@@ -149,9 +149,9 @@ For all collections at N=5, about 23 of the 26 hours are transfer and 3 are pars
 
     | Collections | N=2 | N=5 | N=10 | N=25 | N=100 |
     |---|---:|---:|---:|---:|---:|
-    | Top 100 | $3.42 | $8.57 | $17 | $43 | $172 |
+    | Top 100 | $3.43 | $8.58 | $17 | $43 | $172 |
     | Top 500 | $13 | $31 | $63 | $156 | $621 |
-    | Top 1,000 | $21 | $53 | $106 | $263 | $1,046 |
+    | Top 1,000 | $21 | $53 | $105 | $263 | $1,046 |
     | Top 2,000 | $51 | $128 | $255 | $636 | $2,517 |
     | All 6,022 | $131 | $295 | $550 | $1,258 | $4,246 |
 
@@ -346,5 +346,7 @@ Spot machines cost a little less than 40% of the on-demand rate. Arm Lambda func
 | Storage tier of the granules read | Assumed: all in Archive Instant Access | **Not known.** Only the bucket owner can see it. The figures are an upper limit. |
 | A range read moves the full object to Frequent Access | Inferred from AWS's list of operations that count as access | Not confirmed by AWS documentation or by test. If it is wrong, direct mode costs the provider much less. |
 | Prices | [Rates used](#rates-used) | List prices, not a provider's actual rates. |
+
+The scripts that make these tables, and their input, are in [`scripts/cost/`](https://github.com/NASA-IMPACT/virtual-zarr-coverage/tree/main/scripts/cost).
 
 The tables assume one attempt per sampled granule. They do not include retries, timeouts, CMR's costs, or the collections that `discover` skips as non-array formats.
